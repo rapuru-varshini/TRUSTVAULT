@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: trustvault-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm --prefix functions install --legacy-peer-deps && npm --prefix functions run build
+    startCommand: node functions/lib/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: FIREBASE_PROJECT_ID
+        value: gen-lang-client-0177273380
+      - key: FIRESTORE_DATABASE_ID
+        value: ai-studio-f31c96ed-9931-4645-b0f3-c04ced823f86
+      - key: MAX_UPLOAD_SIZE_BYTES
+        value: "52428800"
+      - key: UPLOAD_SESSION_TTL_MS
+        value: "300000"
+      - key: AUDIT_HMAC_SECRET
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: APP_URL
+        sync: false

@@ -11,3 +11,4 @@ coverage/
 functions/.secret.local
 functions/lib/
 public/assets/aistudio/
+.aistudio/
