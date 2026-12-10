@@ -6,10 +6,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 
 const require = createRequire(import.meta.url);
 
+const { MAX_UPLOAD_SIZE_BYTES } = require('./functions/lib/config/firebase.js') as {
+  MAX_UPLOAD_SIZE_BYTES: number;
+};
+
 // Reuse the exact compiled Stage 2 Cloud Functions handlers and security middleware
 // without duplicating authentication, authorization, storage streaming, or audit logic.
-const { ApiError, sendErrorResponse, withHttpHandler } = require('./functions/lib/utils/errors.js') as {
+const { ApiError, applySecurityHeaders, sendErrorResponse, withHttpHandler } = require('./functions/lib/utils/errors.js') as {
   ApiError: new (statusCode: 200 | 201 | 400 | 401 | 403 | 404 | 409 | 413 | 500, code: string, message: string) => Error;
+  applySecurityHeaders: (req: Request, res: Response) => void;
   sendErrorResponse: (res: Response, error: unknown) => void;
   withHttpHandler: (
     allowedMethods: string[],
@@ -42,12 +47,26 @@ const { handleGetAuthorizedDocumentAccess } = require('./functions/lib/handlers/
 const { handleDeleteDocumentSecure } = require('./functions/lib/handlers/deleteHandlers.js') as {
   handleDeleteDocumentSecure: (req: Request, res: Response) => Promise<void>;
 };
+const { handleGetAuditLogs, handleVerifyAuditIntegrity } = require('./functions/lib/handlers/auditHandlers.js') as {
+  handleGetAuditLogs: (req: Request, res: Response) => Promise<void>;
+  handleVerifyAuditIntegrity: (req: Request, res: Response) => Promise<void>;
+};
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 
 const jsonParser = express.json({ limit: '1mb' });
-const binaryParser = express.raw({ type: '*/*', limit: '51mb' });
+const binaryLimit = Number.isFinite(MAX_UPLOAD_SIZE_BYTES)
+  ? MAX_UPLOAD_SIZE_BYTES + 1024 * 1024
+  : 51 * 1024 * 1024;
+const binaryParser = express.raw({ type: '*/*', limit: binaryLimit });
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  applySecurityHeaders(req, res);
+  next();
+});
 
 function parseBodyErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
   if (!err) {
@@ -114,6 +133,14 @@ app.all('/api/getAuthorizedDocumentAccess', jsonParser, parseBodyErrorHandler, (
 
 app.all('/api/deleteDocumentSecure', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
   void withHttpHandler(['POST', 'DELETE'], handleDeleteDocumentSecure)(req, res);
+});
+
+app.all('/api/getAuditLogs', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
+  void withHttpHandler(['GET'], handleGetAuditLogs)(req, res);
+});
+
+app.all('/api/verifyAuditIntegrity', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
+  void withHttpHandler(['GET'], handleVerifyAuditIntegrity)(req, res);
 });
 
 // Return JSON 404 for unknown /api routes rather than falling through to SPA index.html

@@ -404,6 +404,7 @@ export async function handleGetAuthorizedDocumentAccess(
       Pragma: 'no-cache',
       Expires: '0',
       'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex, nofollow',
     },
   });
 

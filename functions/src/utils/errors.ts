@@ -113,6 +113,35 @@ export function sendErrorResponse(res: Response, error: unknown): void {
   });
 }
 
+function getAllowedConfiguredOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const projectId =
+    process.env.GCLOUD_PROJECT ||
+    process.env.FIREBASE_PROJECT_ID ||
+    'gen-lang-client-0177273380';
+  allowed.add(`https://${projectId}.web.app`);
+  allowed.add(`https://${projectId}.firebaseapp.com`);
+
+  const rawLists = [
+    process.env.APP_URL,
+    process.env.ALLOWED_ORIGINS,
+    process.env.RENDER_EXTERNAL_URL,
+  ];
+  for (const raw of rawLists) {
+    if (!raw) continue;
+    for (const candidate of raw.split(',')) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      try {
+        allowed.add(new URL(trimmed).origin);
+      } catch {
+        // Ignore malformed configured origin entries
+      }
+    }
+  }
+  return allowed;
+}
+
 function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true; // Non-browser / server-to-server / emulator curl calls
   try {
@@ -120,25 +149,37 @@ function isAllowedOrigin(origin: string | undefined): boolean {
     if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
       return true;
     }
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+
+    const configuredOrigins = getAllowedConfiguredOrigins();
+    if (configuredOrigins.has(parsed.origin)) {
+      return true;
+    }
+
     if (
-      parsed.protocol === 'https:' &&
-      (parsed.hostname.endsWith('.run.app') ||
-        parsed.hostname.endsWith('.onrender.com') ||
-        parsed.hostname.endsWith('.web.app') ||
-        parsed.hostname.endsWith('.firebaseapp.com'))
+      process.env.ALLOW_VERCEL_PREVIEWS === 'true' &&
+      parsed.hostname.endsWith('.vercel.app')
     ) {
       return true;
     }
-    const appUrl = process.env.APP_URL;
-    if (appUrl) {
-      const configured = new URL(appUrl);
-      if (parsed.origin === configured.origin) {
-        return true;
-      }
-    }
+
     return false;
   } catch {
     return false;
+  }
+}
+
+export function applySecurityHeaders(req: Request, res: Response): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (req.secure || forwardedProto === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 }
 
@@ -179,6 +220,7 @@ export function withHttpHandler(
 ): (req: Request, res: Response) => Promise<void> {
   return async (req: Request, res: Response): Promise<void> => {
     try {
+      applySecurityHeaders(req, res);
       await runCors(req, res);
 
       if (req.method === 'OPTIONS') {
