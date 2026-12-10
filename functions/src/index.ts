@@ -6,6 +6,7 @@
 import { onRequest } from 'firebase-functions/v2/https';
 import { auditHmacSecret } from './config/firebase';
 import { handleGetAuthorizedDocumentAccess } from './handlers/accessHandlers';
+import { handleGetAuditLogs, handleVerifyAuditIntegrity } from './handlers/auditHandlers';
 import { handleRecordLoginAudit } from './handlers/authHandlers';
 import { handleDeleteDocumentSecure } from './handlers/deleteHandlers';
 import { handleGrantDocumentAccess, handleRevokeDocumentAccess } from './handlers/sharingHandlers';
@@ -69,4 +70,14 @@ export const getAuthorizedDocumentAccess = onRequest(
 export const deleteDocumentSecure = onRequest(
   FUNCTION_OPTIONS,
   cloudEndpoint(['POST', 'DELETE'], handleDeleteDocumentSecure)
+);
+
+export const getAuditLogs = onRequest(
+  FUNCTION_OPTIONS,
+  cloudEndpoint(['GET'], handleGetAuditLogs)
+);
+
+export const verifyAuditIntegrity = onRequest(
+  FUNCTION_OPTIONS,
+  cloudEndpoint(['GET'], handleVerifyAuditIntegrity)
 );

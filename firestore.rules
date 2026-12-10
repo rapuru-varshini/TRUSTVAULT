@@ -24,6 +24,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isActiveAdmin() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -93,13 +99,21 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // Tamper-evident audit trail (immutable read-only for scoped actors/owners; writes strictly via Cloud Functions Admin SDK)
+    // Tamper-evident audit trail (immutable read-only for scoped actors/owners and active admins; writes strictly via Cloud Functions Admin SDK)
     match /auditLogs/{logId} {
       allow get: if isEmailVerified()
         && isValidId(logId)
-        && (existing().ownerId == request.auth.uid || existing().actorUid == request.auth.uid);
+        && (
+          existing().ownerId == request.auth.uid ||
+          existing().actorUid == request.auth.uid ||
+          isActiveAdmin()
+        );
       allow list: if isEmailVerified()
-        && (existing().ownerId == request.auth.uid || existing().actorUid == request.auth.uid);
+        && (
+          existing().ownerId == request.auth.uid ||
+          existing().actorUid == request.auth.uid ||
+          isActiveAdmin()
+        );
       allow create, update, delete: if false;
     }
 
