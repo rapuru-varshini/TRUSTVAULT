@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Eye, History, Search, ShieldAlert } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, History, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { verifyAuditChainIntegrity } from '../services/functionsClient';
 import { AuditAction, AuditLogEntry, AuditResult } from '../types/trustvault';
 import { formatDateTime } from '../utils/formatters';
+import { AlertBanner } from '../components/ui/AlertBanner';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ModalDialog } from '../components/ui/ModalDialog';
 import { TableSkeleton } from '../components/ui/TableSkeleton';
@@ -37,6 +39,53 @@ export function AuditTrailPage({ auditLogs, loading }: AuditTrailPageProps) {
   const [actionFilter, setActionFilter] = useState<'ALL' | AuditAction>('ALL');
   const [resultFilter, setResultFilter] = useState<'ALL' | AuditResult>('ALL');
   const [selectedEvent, setSelectedEvent] = useState<AuditLogEntry | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyFeedback, setVerifyFeedback] = useState<{
+    variant: 'info' | 'success' | 'warning' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
+
+  const handleVerifyIntegrity = async () => {
+    setVerifyBusy(true);
+    setVerifyFeedback(null);
+    const result = await verifyAuditChainIntegrity();
+    setVerifyBusy(false);
+
+    if (result.ok && result.data) {
+      if (result.data.valid) {
+        setVerifyFeedback({
+          variant: 'success',
+          title: 'Audit Hash Chain & HMAC Checkpoints Verified',
+          message: `Verified ${result.data.verifiedCount} sequential audit entries up to sequence #${result.data.headSequence} with valid SHA-256 links and HMAC signatures.`,
+        });
+      } else {
+        setVerifyFeedback({
+          variant: 'error',
+          title: 'Audit Integrity Violation Detected',
+          message: result.data.errors.slice(0, 3).join(' | '),
+        });
+      }
+    } else if (result.pendingBackend) {
+      setVerifyFeedback({
+        variant: 'warning',
+        title: 'Backend Unavailable',
+        message: result.message,
+      });
+    } else if (result.statusCode === 403) {
+      setVerifyFeedback({
+        variant: 'info',
+        title: 'Administrator Privilege Required for Global Chain Verification',
+        message: 'Standard users can inspect only their own scoped audit records. Global SHA-256/HMAC chain verification requires an active TrustVault administrator.',
+      });
+    } else {
+      setVerifyFeedback({
+        variant: 'error',
+        title: 'Integrity Verification Failed',
+        message: result.message,
+      });
+    }
+  };
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -81,17 +130,37 @@ export function AuditTrailPage({ auditLogs, loading }: AuditTrailPageProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">Tamper-Evident Audit Trail</h2>
           <p className="mt-1 text-sm text-slate-600">
             Read-only security log of document uploads, shares, views, downloads, revocations, and denied attempts.
           </p>
         </div>
-        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-          Read-Only Interface
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+            Read-Only Interface
+          </span>
+          <button
+            type="button"
+            disabled={verifyBusy}
+            onClick={() => void handleVerifyIntegrity()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+            <span>{verifyBusy ? 'Verifying...' : 'Verify Chain (Admin)'}</span>
+          </button>
+        </div>
       </div>
+
+      {verifyFeedback && (
+        <AlertBanner
+          variant={verifyFeedback.variant}
+          title={verifyFeedback.title}
+          message={verifyFeedback.message}
+          onDismiss={() => setVerifyFeedback(null)}
+        />
+      )}
 
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {/* Search and Filters */}

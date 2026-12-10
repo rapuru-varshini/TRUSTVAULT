@@ -78,7 +78,45 @@ export const BACKEND_ENDPOINTS: BackendEndpointDescriptor[] = [
     requiredPrivilege: 'Admin SDK + R2 delete + retry-safe transactions',
     stage: 'Handler implemented (Express / Cloud backend)',
   },
+  {
+    functionName: 'getAuditLogs',
+    method: 'GET',
+    purpose: 'Returns server-scoped audit history for owners/actors or global audit logs for active administrators.',
+    requiredPrivilege: 'Admin SDK ID token verification + role-scoped query',
+    stage: 'Handler implemented (Express / Cloud backend)',
+  },
+  {
+    functionName: 'verifyAuditIntegrity',
+    method: 'GET',
+    purpose: 'Admin-only cryptographic verification of the SHA-256 audit hash chain and HMAC-SHA256 checkpoints.',
+    requiredPrivilege: 'Active admins/{uid} verification + HMAC chain check',
+    stage: 'Handler implemented (Express / Cloud backend)',
+  },
 ];
+
+const EXTENSION_MIME_FALLBACKS: Record<string, string> = {
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+};
+
+function resolveUploadMimeType(file: File): string {
+  const reported = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (reported && reported !== 'application/octet-stream') {
+    return reported;
+  }
+  const ext = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() || '' : '';
+  return EXTENSION_MIME_FALLBACKS[ext] || reported || 'application/octet-stream';
+}
 
 function getFunctionsBaseUrl(): string {
   const configured = import.meta.env.VITE_FUNCTIONS_BASE_URL as string | undefined;
@@ -193,7 +231,7 @@ export async function uploadDocumentSecure(
 ): Promise<
   BackendOperationResult<{ documentId: string; status: string }>
 > {
-  const mimeType = file.type || 'application/octet-stream';
+  const mimeType = resolveUploadMimeType(file);
 
   onProgress?.('requesting');
   const reqResult = await callJsonEndpoint<{
@@ -370,6 +408,66 @@ export async function recordLoginAudit(params?: {
     'POST',
     params?.loginAttemptId ? { loginAttemptId: params.loginAttemptId } : {}
   );
+}
+
+export interface AuditIntegrityReport {
+  valid: boolean;
+  verifiedCount: number;
+  headSequence: number;
+  errors: string[];
+}
+
+export async function verifyAuditChainIntegrity(): Promise<
+  BackendOperationResult<AuditIntegrityReport>
+> {
+  let token: string;
+  try {
+    token = await getVerifiedBearerToken();
+  } catch (err) {
+    return {
+      ok: false,
+      pendingBackend: false,
+      statusCode: 401,
+      functionName: 'verifyAuditIntegrity',
+      message: err instanceof Error ? err.message : 'Authentication required.',
+    };
+  }
+
+  try {
+    const response = await fetch(`${getFunctionsBaseUrl()}/verifyAuditIntegrity`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      const errObj = parsed.error as { code?: string; message?: string } | undefined;
+      return {
+        ok: false,
+        pendingBackend: response.status === 404 && !errObj?.code,
+        statusCode: response.status,
+        errorCode: errObj?.code,
+        functionName: 'verifyAuditIntegrity',
+        message: errObj?.message || `Verification request failed with HTTP ${response.status}.`,
+      };
+    }
+    return {
+      ok: true,
+      pendingBackend: false,
+      statusCode: 200,
+      functionName: 'verifyAuditIntegrity',
+      message: 'Audit chain integrity verification completed.',
+      data: parsed as unknown as AuditIntegrityReport,
+    };
+  } catch {
+    return {
+      ok: false,
+      pendingBackend: true,
+      functionName: 'verifyAuditIntegrity',
+      message: 'Unable to reach verifyAuditIntegrity backend endpoint.',
+    };
+  }
 }
 
 export async function fetchAuthorizedDocumentStream(params: {

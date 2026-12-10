@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Eye, Search, Users } from 'lucide-react';
+import { Download, Eye, Info, Search, Users } from 'lucide-react';
 import { fetchAuthorizedDocumentStream } from '../services/functionsClient';
 import { PermissionLevel, SharePermission } from '../types/trustvault';
 import { formatBytes, formatDateTime, getFileTypeLabel } from '../utils/formatters';
@@ -28,6 +28,7 @@ export function SharedWithMePage({
 }: SharedWithMePageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
+  const [detailsTarget, setDetailsTarget] = useState<SharePermission | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [feedback, setFeedback] = useState<{
     variant: 'info' | 'success' | 'warning' | 'error';
@@ -225,6 +226,14 @@ export function SharedWithMePage({
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
+                            onClick={() => setDetailsTarget(share)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded transition-colors"
+                          >
+                            <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Details</span>
+                          </button>
+                          <button
+                            type="button"
                             disabled={isBusy}
                             onClick={() => void handleAccess(share, 'VIEW')}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded transition-colors"
@@ -253,6 +262,55 @@ export function SharedWithMePage({
           </div>
         )}
       </section>
+
+      <ModalDialog
+        open={Boolean(detailsTarget)}
+        onClose={() => setDetailsTarget(null)}
+        title="Shared Document Details"
+        description="Permission metadata verified by the TrustVault server on every access request."
+      >
+        {detailsTarget && (
+          <dl className="space-y-3 text-sm">
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Document ID</dt>
+              <dd className="col-span-2 font-mono text-xs text-slate-900 break-all">
+                {detailsTarget.documentId}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Document Name</dt>
+              <dd className="col-span-2 font-medium text-slate-900 break-all">
+                {detailsTarget.documentName}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Owner</dt>
+              <dd className="col-span-2 text-slate-900">
+                {detailsTarget.ownerName}{' '}
+                <span className="block text-xs text-slate-500">{detailsTarget.ownerEmail}</span>
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">MIME Type & Size</dt>
+              <dd className="col-span-2 font-mono text-xs text-slate-900">
+                {detailsTarget.mimeType} · {formatBytes(detailsTarget.sizeBytes)}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Permission</dt>
+              <dd className="col-span-2 font-mono text-xs font-semibold text-blue-700">
+                {detailsTarget.permission}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2">
+              <dt className="text-slate-500">Granted On</dt>
+              <dd className="col-span-2 font-mono text-xs tabular-nums text-slate-900">
+                {formatDateTime(detailsTarget.createdAt)}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </ModalDialog>
 
       <ModalDialog
         open={Boolean(preview)}

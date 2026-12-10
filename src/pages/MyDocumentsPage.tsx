@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Eye, FileText, Search, Share2, Trash2, Upload } from 'lucide-react';
+import { Download, Eye, FileText, Info, Search, Share2, Trash2, Upload } from 'lucide-react';
 import { deleteDocumentSecure, fetchAuthorizedDocumentStream } from '../services/functionsClient';
 import { DocumentRecord, PermissionLevel } from '../types/trustvault';
 import { formatBytes, formatDateTime, getFileTypeLabel } from '../utils/formatters';
@@ -33,6 +33,7 @@ export function MyDocumentsPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [detailsTarget, setDetailsTarget] = useState<DocumentRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRecord | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -263,6 +264,14 @@ export function MyDocumentsPage({
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
+                            onClick={() => setDetailsTarget(docItem)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded transition-colors"
+                          >
+                            <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Details</span>
+                          </button>
+                          <button
+                            type="button"
                             disabled={isBusy}
                             onClick={() => void handleOwnerAccess(docItem, 'VIEW')}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded transition-colors"
@@ -347,6 +356,66 @@ export function MyDocumentsPage({
               </button>
             </div>
           </div>
+        )}
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(detailsTarget)}
+        onClose={() => setDetailsTarget(null)}
+        title="Document Details"
+        description="Authoritative metadata stored in Cloud Firestore; binary object isolated in private Cloudflare R2."
+      >
+        {detailsTarget && (
+          <dl className="space-y-3 text-sm">
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Document ID</dt>
+              <dd className="col-span-2 font-mono text-xs text-slate-900 break-all">
+                {detailsTarget.id}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">File Name</dt>
+              <dd className="col-span-2 font-medium text-slate-900 break-all">
+                {detailsTarget.fileName}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">MIME Type</dt>
+              <dd className="col-span-2 font-mono text-xs text-slate-900">
+                {detailsTarget.mimeType}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Size</dt>
+              <dd className="col-span-2 font-mono text-xs tabular-nums text-slate-900">
+                {formatBytes(detailsTarget.sizeBytes)} ({detailsTarget.sizeBytes.toLocaleString()} bytes)
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Status</dt>
+              <dd className="col-span-2 font-mono text-xs font-semibold text-emerald-700">
+                {detailsTarget.status}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Active Shares</dt>
+              <dd className="col-span-2 font-mono text-xs tabular-nums text-slate-900">
+                {detailsTarget.shareCount}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2 border-b border-slate-100">
+              <dt className="text-slate-500">Uploaded</dt>
+              <dd className="col-span-2 font-mono text-xs tabular-nums text-slate-900">
+                {formatDateTime(detailsTarget.createdAt)}
+              </dd>
+            </div>
+            <div className="grid grid-cols-3 gap-2 py-2">
+              <dt className="text-slate-500">Last Updated</dt>
+              <dd className="col-span-2 font-mono text-xs tabular-nums text-slate-900">
+                {formatDateTime(detailsTarget.updatedAt)}
+              </dd>
+            </div>
+          </dl>
         )}
       </ModalDialog>
 

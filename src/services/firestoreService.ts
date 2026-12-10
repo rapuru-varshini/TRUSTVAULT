@@ -160,9 +160,10 @@ export function subscribeSharedWithMe(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = 'shares';
+  const normalizedEmail = email.trim().toLowerCase();
   const q = query(
     collection(db, path),
-    where('recipientEmail', '==', email),
+    where('recipientEmail', '==', normalizedEmail),
     where('status', '==', 'ACTIVE'),
     limit(50)
   );
@@ -226,9 +227,12 @@ export function subscribeAuditLogs(
 
   const emitMerged = () => {
     const merged = new Map<string, AuditLogEntry>([...ownerLogs, ...actorLogs]);
-    const sorted = Array.from(merged.values()).sort(
-      (a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp)
-    );
+    const sorted = Array.from(merged.values()).sort((a, b) => {
+      const seqA = typeof a.sequenceNumber === 'number' ? a.sequenceNumber : 0;
+      const seqB = typeof b.sequenceNumber === 'number' ? b.sequenceNumber : 0;
+      if (seqA !== seqB) return seqB - seqA;
+      return toEpochMs(b.timestamp) - toEpochMs(a.timestamp);
+    });
     onData(sorted);
   };
 

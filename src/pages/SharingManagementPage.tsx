@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Ban, CheckCircle2, Share2, ShieldOff } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Ban, CheckCircle2, Search, Share2, ShieldOff } from 'lucide-react';
 import { grantDocumentAccess, revokeDocumentAccess } from '../services/functionsClient';
 import { DocumentRecord, PermissionLevel, SharePermission } from '../types/trustvault';
 import { formatDateTime, validateEmail } from '../utils/formatters';
@@ -29,6 +29,7 @@ export function SharingManagementPage({
     preselectedDocumentId || ownedDocuments[0]?.id || ''
   );
   const [recipientEmail, setRecipientEmail] = useState('');
+  const [shareSearch, setShareSearch] = useState('');
   const [permission, setPermission] = useState<PermissionLevel>('VIEW');
   const [grantBusy, setGrantBusy] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<SharePermission | null>(null);
@@ -57,6 +58,18 @@ export function SharingManagementPage({
       setSelectedDocumentId(ownedDocuments[0].id);
     }
   }, [preselectedDocumentId, ownedDocuments, selectedDocumentId]);
+
+  const filteredShares = useMemo(() => {
+    const q = shareSearch.trim().toLowerCase();
+    if (!q) return sharesByOwner;
+    return sharesByOwner.filter(
+      (s) =>
+        s.documentName.toLowerCase().includes(q) ||
+        s.recipientEmail.toLowerCase().includes(q) ||
+        s.permission.toLowerCase().includes(q) ||
+        s.status.toLowerCase().includes(q)
+    );
+  }, [sharesByOwner, shareSearch]);
 
   const handleGrantAccess = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -260,25 +273,45 @@ export function SharingManagementPage({
 
       {/* Existing Permissions Table */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">Existing Share Permissions</h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Active and revoked grants issued for your owned documents
             </p>
           </div>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
-            {sharesByOwner.length} records
-          </span>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={shareSearch}
+                onChange={(e) => setShareSearch(e.target.value)}
+                placeholder="Filter by document or recipient..."
+                aria-label="Filter share permissions"
+                className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {filteredShares.length} of {sharesByOwner.length} records
+            </span>
+          </div>
         </div>
 
         {loading ? (
           <TableSkeleton rows={4} columns={5} />
-        ) : sharesByOwner.length === 0 ? (
+        ) : filteredShares.length === 0 ? (
           <EmptyState
             icon={<Share2 className="w-5 h-5" />}
-            title="No sharing permissions issued"
-            description="Select one of your documents above and enter a recipient email to create a VIEW or DOWNLOAD grant."
+            title={sharesByOwner.length === 0 ? 'No sharing permissions issued' : 'No matching share permissions'}
+            description={
+              sharesByOwner.length === 0
+                ? 'Select one of your documents above and enter a recipient email to create a VIEW or DOWNLOAD grant.'
+                : 'Adjust your filter query to inspect other share permissions.'
+            }
           />
         ) : (
           <div className="overflow-x-auto">
@@ -294,7 +327,7 @@ export function SharingManagementPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {sharesByOwner.map((share) => {
+                {filteredShares.map((share) => {
                   const isActive = share.status === 'ACTIVE';
                   return (
                     <tr key={share.id} className="hover:bg-slate-50 transition-colors">
