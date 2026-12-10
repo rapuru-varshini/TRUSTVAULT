@@ -19,6 +19,22 @@ export async function handleGrantDocumentAccess(req: Request, res: Response): Pr
   const recipientEmail = validateEmail(body.recipientEmail);
   const permission = validatePermission(body.permission);
 
+  // Check document existence and caller ownership/admin privilege BEFORE looking up recipient email
+  // so unauthorized callers cannot use grantDocumentAccess as an email-existence oracle or self-grant probe.
+  const preDocSnap = await adminDb.collection('documents').doc(documentId).get();
+  if (!preDocSnap.exists) {
+    throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+  }
+  const preDocData = preDocSnap.data() as { ownerId: string; status: string };
+  assertOwnerOrAdmin(preDocData.ownerId, actor);
+  if (preDocData.status !== 'ACTIVE') {
+    throw new ApiError(
+      409,
+      'DOCUMENT_UNAVAILABLE',
+      'Document is not active and cannot be shared.'
+    );
+  }
+
   let recipientUser;
   try {
     recipientUser = await adminAuth.getUserByEmail(recipientEmail);
@@ -53,14 +69,6 @@ export async function handleGrantDocumentAccess(req: Request, res: Response): Pr
       403,
       'RECIPIENT_DISABLED',
       'Cannot share documents with a disabled TrustVault account.'
-    );
-  }
-
-  if (recipientUser.uid === actor.uid) {
-    throw new ApiError(
-      400,
-      'INVALID_RECIPIENT',
-      'You cannot share a document with its current owner.'
     );
   }
 

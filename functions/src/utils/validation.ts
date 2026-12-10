@@ -97,3 +97,140 @@ export function validatePermission(value: unknown): PermissionLevel {
   }
   return value;
 }
+
+const PE_EXE_MAGIC = Buffer.from([0x4d, 0x5a]); // MZ
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]); // \x7fELF
+const PDF_MAGIC = Buffer.from('%PDF-', 'ascii');
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const ZIP_EMPTY_MAGIC = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+const OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
+/**
+ * Verifies uploaded payload bytes match the declared MIME type and do not disguise
+ * executables or active HTML/script payloads as safe document formats.
+ */
+export function validateFileSignature(payload: Buffer, expectedMimeType: string): void {
+  if (payload.byteLength === 0) {
+    throw new ApiError(400, 'EMPTY_PAYLOAD', 'Uploaded file payload cannot be empty.');
+  }
+
+  if (
+    (payload.byteLength >= 2 && payload.subarray(0, 2).equals(PE_EXE_MAGIC)) ||
+    (payload.byteLength >= 4 && payload.subarray(0, 4).equals(ELF_MAGIC))
+  ) {
+    throw new ApiError(
+      400,
+      'INVALID_FILE_CONTENT',
+      'Executable binary payloads are not permitted.'
+    );
+  }
+
+  switch (expectedMimeType) {
+    case 'application/pdf': {
+      if (payload.byteLength < PDF_MAGIC.length || !payload.subarray(0, 5).equals(PDF_MAGIC)) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid PDF document signature.'
+        );
+      }
+      return;
+    }
+    case 'image/png': {
+      if (payload.byteLength < PNG_MAGIC.length || !payload.subarray(0, 8).equals(PNG_MAGIC)) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid PNG image signature.'
+        );
+      }
+      return;
+    }
+    case 'image/jpeg': {
+      if (payload.byteLength < JPEG_MAGIC.length || !payload.subarray(0, 3).equals(JPEG_MAGIC)) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid JPEG image signature.'
+        );
+      }
+      return;
+    }
+    case 'image/webp': {
+      const isWebp =
+        payload.byteLength >= 12 &&
+        payload.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        payload.subarray(8, 12).toString('ascii') === 'WEBP';
+      if (!isWebp) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid WebP image signature.'
+        );
+      }
+      return;
+    }
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+      const isZip =
+        payload.byteLength >= 4 &&
+        (payload.subarray(0, 4).equals(ZIP_MAGIC) || payload.subarray(0, 4).equals(ZIP_EMPTY_MAGIC));
+      if (!isZip) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid Office Open XML archive signature.'
+        );
+      }
+      return;
+    }
+    case 'application/msword':
+    case 'application/vnd.ms-excel': {
+      const isOle2 = payload.byteLength >= 8 && payload.subarray(0, 8).equals(OLE2_MAGIC);
+      if (!isOle2) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Uploaded bytes do not match a valid legacy Office document signature.'
+        );
+      }
+      return;
+    }
+    case 'application/json': {
+      if (payload.includes(0x00)) {
+        throw new ApiError(400, 'INVALID_FILE_CONTENT', 'JSON payload contains invalid binary bytes.');
+      }
+      try {
+        const decoded = new TextDecoder('utf-8', { fatal: true }).decode(payload);
+        JSON.parse(decoded);
+      } catch {
+        throw new ApiError(400, 'INVALID_FILE_CONTENT', 'Uploaded bytes are not valid UTF-8 JSON.');
+      }
+      return;
+    }
+    case 'text/plain':
+    case 'text/csv': {
+      if (payload.includes(0x00)) {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Text upload contains binary null bytes and was rejected.'
+        );
+      }
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(payload);
+      } catch {
+        throw new ApiError(
+          400,
+          'INVALID_FILE_CONTENT',
+          'Text upload must be valid UTF-8 encoded text.'
+        );
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}

@@ -15,6 +15,7 @@ import { ApiError, classifyFirebaseAdminError } from '../utils/errors';
 import {
   sanitizeStorageFileName,
   validateFileName,
+  validateFileSignature,
   validateFileSize,
   validateId,
   validateMimeType,
@@ -204,6 +205,8 @@ export async function handleUploadDocumentBytes(req: Request, res: Response): Pr
         'Uploaded Content-Type does not match reserved MIME type.'
       );
     }
+
+    validateFileSignature(payload, session.expectedMimeType);
 
     tx.update(sessionRef, {
       status: 'UPLOADING',
