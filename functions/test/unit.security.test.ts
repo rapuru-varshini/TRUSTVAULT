@@ -22,6 +22,7 @@ import {
   sanitizeStorageFileName,
   validateEmail,
   validateFileName,
+  validateFileSignature,
   validateFileSize,
   validateId,
   validateMimeType,
@@ -388,4 +389,37 @@ test('Priority 2: Successful Storage stream delivery sets headers and completes 
   assert.equal(res.statusCode, 200);
   assert.equal(headerMap.get('content-type'), 'application/pdf');
   assert.equal(Buffer.concat(chunks).toString('utf8'), 'TrustVault Document');
+});
+
+test('Validation rejects spoofed file signatures (MZ/ELF/HTML disguised as PDF, PNG, JPEG, or JSON)', () => {
+  // Valid signatures pass
+  validateFileSignature(Buffer.from('%PDF-1.7\nhello'), 'application/pdf');
+  validateFileSignature(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]), 'image/png');
+  validateFileSignature(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), 'image/jpeg');
+  validateFileSignature(Buffer.from('{"ok":true}'), 'application/json');
+  validateFileSignature(Buffer.from('Plain UTF-8 document text'), 'text/plain');
+
+  // PE executable disguised as PDF -> 400 INVALID_FILE_CONTENT
+  assert.throws(
+    () => validateFileSignature(Buffer.from('MZ\x90\x00fake'), 'application/pdf'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 400 && err.code === 'INVALID_FILE_CONTENT'
+  );
+
+  // HTML script disguised as PNG -> 400 INVALID_FILE_CONTENT
+  assert.throws(
+    () => validateFileSignature(Buffer.from('<script>alert(1)</script>'), 'image/png'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 400 && err.code === 'INVALID_FILE_CONTENT'
+  );
+
+  // Null bytes in text/plain -> 400 INVALID_FILE_CONTENT
+  assert.throws(
+    () => validateFileSignature(Buffer.from([0x41, 0x00, 0x42]), 'text/plain'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 400 && err.code === 'INVALID_FILE_CONTENT'
+  );
+
+  // Invalid JSON -> 400 INVALID_FILE_CONTENT
+  assert.throws(
+    () => validateFileSignature(Buffer.from('{not-json'), 'application/json'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 400 && err.code === 'INVALID_FILE_CONTENT'
+  );
 });
