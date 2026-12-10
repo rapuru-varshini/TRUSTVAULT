@@ -1,0 +1,6 @@
+{
+  "name": "TrustVault – Secure Document Sharing System",
+  "description": "Confidential document management and sharing platform with granular view/download permissions, access revocation, and a tamper-evident audit trail.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

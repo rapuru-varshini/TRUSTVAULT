@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local secrets and generated files
+functions/.secret.local
+functions/lib/
+public/assets/aistudio/

@@ -1,0 +1,123 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 1
+        && data.fullName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Owner-only private user profiles; directory listing disabled
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isEmailVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmailVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Confidential document metadata (privileged writes strictly via Cloud Functions Admin SDK)
+    match /documents/{documentId} {
+      allow get: if isEmailVerified()
+        && isValidId(documentId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isEmailVerified()
+        && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Granular VIEW / DOWNLOAD share permissions (writes strictly via Cloud Functions Admin SDK)
+    match /shares/{shareId} {
+      allow get: if isEmailVerified()
+        && isValidId(shareId)
+        && (
+          existing().ownerId == request.auth.uid ||
+          (existing().recipientEmail == request.auth.token.email && existing().status == 'ACTIVE')
+        );
+      allow list: if isEmailVerified()
+        && (
+          existing().ownerId == request.auth.uid ||
+          (existing().recipientEmail == request.auth.token.email && existing().status == 'ACTIVE')
+        );
+      allow create, update, delete: if false;
+    }
+
+    // Tamper-evident audit trail (immutable read-only for scoped actors/owners; writes strictly via Cloud Functions Admin SDK)
+    match /auditLogs/{logId} {
+      allow get: if isEmailVerified()
+        && isValidId(logId)
+        && (existing().ownerId == request.auth.uid || existing().actorUid == request.auth.uid);
+      allow list: if isEmailVerified()
+        && (existing().ownerId == request.auth.uid || existing().actorUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Privileged backend-only collections: explicitly blocked from all client reads and writes
+    match /admins/{userId} {
+      allow read, write: if false;
+    }
+
+    match /uploadSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /auditChain/{docId} {
+      allow read, write: if false;
+    }
+
+    match /auditCheckpoints/{checkpointId} {
+      allow read, write: if false;
+    }
+  }
+}

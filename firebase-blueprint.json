@@ -1,0 +1,312 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile stored under users/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "User full display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "fullName", "email", "createdAt", "updatedAt"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Confidential document metadata managed by Cloud Functions Admin SDK.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "PENDING_UPLOAD", "DELETING", "DELETED"]
+        },
+        "shareCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerEmail",
+        "ownerName",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "storagePath",
+        "status",
+        "shareCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharePermission": {
+      "title": "SharePermission",
+      "description": "Granular VIEW or DOWNLOAD permission record created and revoked exclusively by Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "recipientEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "permission": {
+          "type": "string",
+          "enum": ["VIEW", "DOWNLOAD"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "REVOKED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "documentId",
+        "documentName",
+        "mimeType",
+        "sizeBytes",
+        "ownerId",
+        "ownerEmail",
+        "ownerName",
+        "recipientEmail",
+        "permission",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Tamper-evident read-only security audit log entry written exclusively by Cloud Functions Admin SDK.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "LOGIN",
+            "UPLOAD",
+            "SHARE_GRANTED",
+            "SHARE_REVOKED",
+            "ACCESS_STARTED",
+            "ACCESS_FAILED",
+            "VIEW",
+            "DOWNLOAD",
+            "DELETE",
+            "ACCESS_DENIED"
+          ]
+        },
+        "documentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "documentName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "targetEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "permission": {
+          "type": "string",
+          "enum": ["VIEW", "DOWNLOAD", "NONE"]
+        },
+        "result": {
+          "type": "string",
+          "enum": ["SUCCESS", "DENIED", "ERROR"]
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "prevHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "entryHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "actorEmail",
+        "ownerId",
+        "action",
+        "documentId",
+        "documentName",
+        "result",
+        "details",
+        "entryHash",
+        "timestamp"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile metadata isolated from other authenticated users."
+    },
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/DocumentRecord" },
+      "description": "Confidential document metadata owned by a user; writes restricted to Cloud Functions Admin SDK."
+    },
+    "/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/SharePermission" },
+      "description": "Explicit VIEW or DOWNLOAD permission records; writes restricted to Cloud Functions Admin SDK."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable, tamper-evident security audit trail; writes restricted to Cloud Functions Admin SDK."
+    }
+  }
+}
