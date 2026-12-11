@@ -6,7 +6,7 @@ services:
     region: oregon
     buildCommand: npm --prefix functions install --legacy-peer-deps && npm --prefix functions run build
     startCommand: node functions/lib/server.js
-    healthCheckPath: /api/health
+    healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
