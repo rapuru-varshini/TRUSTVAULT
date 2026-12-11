@@ -228,6 +228,16 @@ function mapSupabaseStorageError(
   }
 
   const { status, statusCode, code } = getStructuredErrorInfo(err);
+  const originalError = err as SupabaseStorageErrorLike;
+
+  console.error('[Supabase Storage Diagnostic]', {
+    operation,
+    status,
+    statusCode,
+    code,
+    message: originalError.message || 'No error message provided',
+    name: originalError.name,
+  });
 
   if (
     status === 413 ||
@@ -378,10 +388,10 @@ export class SupabaseStorageService implements PrivateStorageService {
         typeof data.size === 'number'
           ? data.size
           : typeof data.metadata?.size === 'number'
-          ? data.metadata.size
-          : typeof data.metadata?.contentLength === 'number'
-          ? data.metadata.contentLength
-          : 0;
+            ? data.metadata.size
+            : typeof data.metadata?.contentLength === 'number'
+              ? data.metadata.contentLength
+              : 0;
       const sizeBytes = Number.isFinite(rawSize) ? rawSize : 0;
 
       const rawContentType =
