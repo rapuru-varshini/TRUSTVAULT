@@ -12,10 +12,11 @@ import {
   PutPrivateObjectInput,
   setPrivateStorageServiceForTests,
   StoredObjectMetadata,
-} from '../src/services/r2StorageService';
+} from '../src/services/supabaseStorageService';
 import { ApiError } from '../src/utils/errors';
+import { createCsrfToken } from '../src/middleware/sessionSecurity';
 
-class InMemoryR2Storage implements PrivateStorageService {
+class InMemoryPrivateStorage implements PrivateStorageService {
   public readonly objects = new Map<
     string,
     { body: Buffer; contentType: string; metadata?: Record<string, string> }
@@ -221,15 +222,36 @@ const USERS = {
   admin: { uid: 'uid_admin', email: 'admin@trustvault.test', name: 'Sec Admin', emailVerified: true },
 };
 
+const SESSION_COOKIES = {
+  owner: 'session_owner',
+  viewer: 'session_viewer',
+  downloader: 'session_downloader',
+  admin: 'session_admin',
+};
+
+function authHeaders(token: string): Record<string, string> {
+  const key = token.replace(/^tok_/, '') as keyof typeof SESSION_COOKIES;
+  const cookie = SESSION_COOKIES[key];
+
+  if (!cookie) {
+    throw new Error(`Unknown test token: ${token}`);
+  }
+
+  return {
+    Cookie: `tv_session=${cookie}`,
+    'X-CSRF-Token': createCsrfToken(cookie),
+  };
+}
 let server: http.Server;
 let baseUrl: string;
-let memoryR2: InMemoryR2Storage;
+let memoryStorage: InMemoryPrivateStorage;
 let memoryDb: InMemoryFirestore;
 let origSecret: string | undefined;
 let origAppUrl: string | undefined;
 let origCollection: typeof adminDb.collection;
 let origRunTx: typeof adminDb.runTransaction;
 let origVerifyIdToken: typeof adminAuth.verifyIdToken;
+let origVerifySessionCookie: typeof adminAuth.verifySessionCookie;
 let origGetUserByEmail: typeof adminAuth.getUserByEmail;
 
 before(async () => {
@@ -251,8 +273,8 @@ beforeEach(async () => {
   process.env.AUDIT_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
   process.env.APP_URL = 'https://trustvault-eval.vercel.app';
 
-  memoryR2 = new InMemoryR2Storage();
-  setPrivateStorageServiceForTests(memoryR2);
+  memoryStorage = new InMemoryPrivateStorage();
+  setPrivateStorageServiceForTests(memoryStorage);
 
   memoryDb = new InMemoryFirestore();
   await memoryDb.collection('admins').doc(USERS.admin.uid).set({ active: true });
@@ -260,6 +282,7 @@ beforeEach(async () => {
   origCollection = adminDb.collection.bind(adminDb);
   origRunTx = adminDb.runTransaction.bind(adminDb);
   origVerifyIdToken = adminAuth.verifyIdToken.bind(adminAuth);
+  origVerifySessionCookie = adminAuth.verifySessionCookie.bind(adminAuth);
   origGetUserByEmail = adminAuth.getUserByEmail.bind(adminAuth);
 
   (adminDb as unknown as { collection: unknown }).collection = (name: string) =>
@@ -281,6 +304,20 @@ beforeEach(async () => {
     };
   };
 
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie =
+    async (cookie: string) => {
+      const found = Object.entries(SESSION_COOKIES).find(([, value]) => value === cookie);
+      if (!found) throw new Error('Invalid session cookie');
+
+      const u = USERS[found[0] as keyof typeof USERS];
+      return {
+        uid: u.uid,
+        email: u.email,
+        name: u.name,
+        email_verified: u.emailVerified,
+        auth_time: Math.floor(Date.now() / 1000),
+      };
+    };
   (adminAuth as unknown as { getUserByEmail: unknown }).getUserByEmail = async (email: string) => {
     const found = Object.values(USERS).find((u) => u.email === email.toLowerCase());
     if (!found) {
@@ -297,6 +334,7 @@ afterEach(() => {
   (adminDb as unknown as { collection: unknown }).collection = origCollection;
   (adminDb as unknown as { runTransaction: unknown }).runTransaction = origRunTx;
   (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = origVerifyIdToken;
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = origVerifySessionCookie;
   (adminAuth as unknown as { getUserByEmail: unknown }).getUserByEmail = origGetUserByEmail;
   if (origSecret === undefined) delete process.env.AUDIT_HMAC_SECRET;
   else process.env.AUDIT_HMAC_SECRET = origSecret;
@@ -314,7 +352,7 @@ async function uploadOverHttp(
   const reqRes = await fetch(`${baseUrl}${prefix}/requestDocumentUpload`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...authHeaders(token),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ fileName, mimeType, sizeBytes: payload.byteLength }),
@@ -329,7 +367,7 @@ async function uploadOverHttp(
   const putRes = await fetch(`${baseUrl}${prefix}/uploadDocumentBytes`, {
     method: 'PUT',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...authHeaders(token),
       'Content-Type': mimeType,
       'X-Upload-Session-Id': sessionId,
       'X-Upload-Token': uploadToken,
@@ -341,7 +379,7 @@ async function uploadOverHttp(
   const confirmRes = await fetch(`${baseUrl}${prefix}/confirmDocumentUpload`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...authHeaders(token),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ sessionId }),
@@ -362,7 +400,7 @@ test('HTTP Express: Health, Security Headers, and Strict CORS Policy', async () 
   const okCors = await fetch(`${baseUrl}/recordLoginAudit`, {
     method: 'POST',
     headers: {
-      Authorization: 'Bearer tok_owner',
+      ...authHeaders('tok_owner'),
       Origin: 'https://trustvault-eval.vercel.app',
       'Content-Type': 'application/json',
     },
@@ -380,7 +418,7 @@ test('HTTP Express: Health, Security Headers, and Strict CORS Policy', async () 
     const evilCors = await fetch(`${baseUrl}/recordLoginAudit`, {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer tok_owner',
+        ...authHeaders('tok_owner'),
         Origin: evilOrigin,
         'Content-Type': 'application/json',
       },
@@ -398,19 +436,19 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   const unauthGet = await fetch(`${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=VIEW`);
   assert.equal(unauthGet.status, 401);
 
-  // 2. Unauthorized document access by User B -> 404 non-disclosing (0 R2 reads)
+  // 2. Unauthorized document access by User B -> 404 non-disclosing (0 storage reads)
   const unauthUserB = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=VIEW`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(unauthUserB.status, 404);
-  assert.equal(memoryR2.getStreamCalls, 0);
+  assert.equal(memoryStorage.getStreamCalls, 0);
 
   // 3. Document ID manipulation / traversal -> 400 INVALID_ID
   for (const badId of ['../secret', 'doc/../../etc', 'bad id with spaces']) {
     const badRes = await fetch(
       `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${encodeURIComponent(badId)}&mode=VIEW`,
-      { headers: { Authorization: 'Bearer tok_viewer' } }
+      { headers: { ...authHeaders('tok_viewer') } }
     );
     assert.equal(badRes.status, 400);
   }
@@ -418,14 +456,14 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // Guessed nonexistent document ID -> 404
   const guessedRes = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=doc_00000000000000000000000000000000&mode=VIEW`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(guessedRes.status, 404);
 
   // 4. Unauthorized sharing & deletion by User B -> 403 FORBIDDEN
   const unauthShare = await fetch(`${baseUrl}/api/grantDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_viewer', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_viewer'), 'Content-Type': 'application/json' },
     body: JSON.stringify({
       documentId,
       recipientEmail: USERS.viewer.email,
@@ -437,7 +475,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
 
   const unauthDelete = await fetch(`${baseUrl}/api/deleteDocumentSecure`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_viewer', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_viewer'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ documentId }),
   });
   assert.equal(unauthDelete.status, 403);
@@ -445,7 +483,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // 5. Grant VIEW to User B and DOWNLOAD to User C
   const shareBRes = await fetch(`${baseUrl}/api/grantDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ documentId, recipientEmail: USERS.viewer.email, permission: 'VIEW' }),
   });
   assert.equal(shareBRes.status, 201);
@@ -453,7 +491,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
 
   const shareCRes = await fetch(`${baseUrl}/api/grantDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ documentId, recipientEmail: USERS.downloader.email, permission: 'DOWNLOAD' }),
   });
   assert.equal(shareCRes.status, 201);
@@ -461,7 +499,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // User B can VIEW (inline, no-store)
   const viewB = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=VIEW`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(viewB.status, 200);
   assert.equal(Buffer.from(await viewB.arrayBuffer()).toString('utf8'), content.toString('utf8'));
@@ -471,7 +509,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // User B CANNOT DOWNLOAD (403 DOWNLOAD_FORBIDDEN)
   const dlB = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=DOWNLOAD`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(dlB.status, 403);
   const dlBBody = (await dlB.json()) as { error: { code: string } };
@@ -480,7 +518,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // User C can DOWNLOAD (200 attachment)
   const dlC = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=DOWNLOAD`,
-    { headers: { Authorization: 'Bearer tok_downloader' } }
+    { headers: { ...authHeaders('tok_downloader') } }
   );
   assert.equal(dlC.status, 200);
   assert.match(dlC.headers.get('content-disposition') || '', /^attachment;/);
@@ -488,7 +526,7 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // Unauthorized revoke by User C -> 403
   const unauthRevoke = await fetch(`${baseUrl}/api/revokeDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_downloader', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_downloader'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ shareId: shareBId }),
   });
   assert.equal(unauthRevoke.status, 403);
@@ -496,23 +534,23 @@ test('HTTP Express: G1/G2/G3/G4 Direct API attacks, ID manipulation, immediate r
   // 6. Immediate revocation by owner -> User B immediately blocked on same route & download
   const revokeB = await fetch(`${baseUrl}/api/revokeDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ shareId: shareBId }),
   });
   assert.equal(revokeB.status, 200);
 
-  const streamsBeforeRevoked = memoryR2.getStreamCalls;
+  const streamsBeforeRevoked = memoryStorage.getStreamCalls;
   const afterRevokeView = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=VIEW`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(afterRevokeView.status, 403);
   const afterRevokeDl = await fetch(
     `${baseUrl}/api/getAuthorizedDocumentAccess?documentId=${documentId}&mode=DOWNLOAD`,
-    { headers: { Authorization: 'Bearer tok_viewer' } }
+    { headers: { ...authHeaders('tok_viewer') } }
   );
   assert.equal(afterRevokeDl.status, 403);
-  assert.equal(memoryR2.getStreamCalls, streamsBeforeRevoked);
+  assert.equal(memoryStorage.getStreamCalls, streamsBeforeRevoked);
 });
 
 test('HTTP Express: G5 Audit scoping, concurrent sequence integrity, duplicate prevention, and tamper detection', async () => {
@@ -520,17 +558,17 @@ test('HTTP Express: G5 Audit scoping, concurrent sequence integrity, duplicate p
   const [l1, l2, l3] = await Promise.all([
     fetch(`${baseUrl}/recordLoginAudit`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+      headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
       body: JSON.stringify({ loginAttemptId: 'conc_1' }),
     }),
     fetch(`${baseUrl}/recordLoginAudit`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+      headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
       body: JSON.stringify({ loginAttemptId: 'conc_1' }), // Retry duplicate!
     }),
     fetch(`${baseUrl}/recordLoginAudit`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok_viewer', 'Content-Type': 'application/json' },
+      headers: { ...authHeaders('tok_viewer'), 'Content-Type': 'application/json' },
       body: JSON.stringify({ loginAttemptId: 'conc_2' }),
     }),
   ]);
@@ -543,13 +581,13 @@ test('HTTP Express: G5 Audit scoping, concurrent sequence integrity, duplicate p
 
   await fetch(`${baseUrl}/grantDocumentAccess`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ documentId, recipientEmail: USERS.viewer.email, permission: 'VIEW' }),
   });
 
   // Scoped audit logs: User B must only see logs where actorUid === User B or ownerId === User B
   const userBLogsRes = await fetch(`${baseUrl}/getAuditLogs`, {
-    headers: { Authorization: 'Bearer tok_viewer' },
+    headers: { ...authHeaders('tok_viewer') },
   });
   assert.equal(userBLogsRes.status, 200);
   const userBLogsBody = (await userBLogsRes.json()) as {
@@ -571,19 +609,19 @@ test('HTTP Express: G5 Audit scoping, concurrent sequence integrity, duplicate p
   // Ordinary users must NOT modify or delete audit logs via HTTP API (no mutation routes exist)
   const mutAudit = await fetch(`${baseUrl}/auditLogs/evt_1`, {
     method: 'DELETE',
-    headers: { Authorization: 'Bearer tok_viewer' },
+    headers: { ...authHeaders('tok_viewer') },
   });
   assert.equal(mutAudit.status, 404);
 
   // Non-admin cannot invoke global verifyAuditIntegrity -> 403
   const nonAdminVerify = await fetch(`${baseUrl}/verifyAuditIntegrity`, {
-    headers: { Authorization: 'Bearer tok_owner' },
+    headers: { ...authHeaders('tok_owner') },
   });
   assert.equal(nonAdminVerify.status, 403);
 
   // Admin verifyAuditIntegrity succeeds cleanly with valid: true
   const adminVerify = await fetch(`${baseUrl}/verifyAuditIntegrity`, {
-    headers: { Authorization: 'Bearer tok_admin' },
+    headers: { ...authHeaders('tok_admin') },
   });
   assert.equal(adminVerify.status, 200);
   const verifyBody = (await adminVerify.json()) as {
@@ -600,7 +638,7 @@ test('HTTP Express: G5 Audit scoping, concurrent sequence integrity, duplicate p
   auditMap.set(firstId, { ...firstEntry, details: 'TAMPERED_BY_ADVERSARY' });
 
   const tamperedVerify = await fetch(`${baseUrl}/verifyAuditIntegrity`, {
-    headers: { Authorization: 'Bearer tok_admin' },
+    headers: { ...authHeaders('tok_admin') },
   });
   assert.equal(tamperedVerify.status, 200);
   const tamperedBody = (await tamperedVerify.json()) as {
@@ -615,7 +653,7 @@ test('HTTP Express: Rejects spoofed file signatures (executable/HTML disguised a
   // Malformed JSON -> 400 INVALID_JSON (not HTML 500)
   const badJsonRes = await fetch(`${baseUrl}/api/requestDocumentUpload`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: '{bad-json',
   });
   assert.equal(badJsonRes.status, 400);
@@ -626,7 +664,7 @@ test('HTTP Express: Rejects spoofed file signatures (executable/HTML disguised a
   const fakePdf = Buffer.from('MZ\x90\x00This is an executable disguised as PDF', 'utf8');
   const reqRes = await fetch(`${baseUrl}/api/requestDocumentUpload`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer tok_owner', 'Content-Type': 'application/json' },
+    headers: { ...authHeaders('tok_owner'), 'Content-Type': 'application/json' },
     body: JSON.stringify({
       fileName: 'trojan.pdf',
       mimeType: 'application/pdf',
@@ -642,7 +680,7 @@ test('HTTP Express: Rejects spoofed file signatures (executable/HTML disguised a
   const putFakePdf = await fetch(`${baseUrl}/api/uploadDocumentBytes`, {
     method: 'PUT',
     headers: {
-      Authorization: 'Bearer tok_owner',
+      ...authHeaders('tok_owner'),
       'Content-Type': 'application/pdf',
       'X-Upload-Session-Id': sessionId,
       'X-Upload-Token': uploadToken,
@@ -652,5 +690,5 @@ test('HTTP Express: Rejects spoofed file signatures (executable/HTML disguised a
   assert.equal(putFakePdf.status, 400);
   const fakePdfErr = (await putFakePdf.json()) as { error: { code: string } };
   assert.equal(fakePdfErr.error.code, 'INVALID_FILE_CONTENT');
-  assert.equal(memoryR2.objects.size, 0);
+  assert.equal(memoryStorage.objects.size, 0);
 });

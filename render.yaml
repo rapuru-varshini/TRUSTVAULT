@@ -17,20 +17,18 @@ services:
       - key: FIRESTORE_DATABASE_ID
         value: ai-studio-f31c96ed-9931-4645-b0f3-c04ced823f86
       - key: MAX_UPLOAD_SIZE_BYTES
-        value: "52428800"
+        value: "26214400"
       - key: UPLOAD_SESSION_TTL_MS
         value: "300000"
       - key: AUDIT_HMAC_SECRET
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
-      - key: R2_ACCOUNT_ID
+      - key: SUPABASE_URL
         sync: false
-      - key: R2_ACCESS_KEY_ID
-        sync: false
-      - key: R2_SECRET_ACCESS_KEY
-        sync: false
-      - key: R2_BUCKET_NAME
+      - key: SUPABASE_STORAGE_BUCKET
+        value: trustvault-documents
+      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: APP_URL
         sync: false

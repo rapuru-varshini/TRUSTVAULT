@@ -197,6 +197,7 @@ const corsMiddleware = cors({
     'Content-Type',
     'X-Upload-Session-Id',
     'X-Upload-Token',
+    'X-CSRF-Token',
   ],
   exposedHeaders: ['Content-Disposition', 'Content-Type', 'Content-Length'],
   maxAge: 3600,

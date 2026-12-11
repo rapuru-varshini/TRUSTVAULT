@@ -1,5 +1,15 @@
-import { auth, firebaseProjectConfig } from '../firebase/config';
+import { firebaseProjectConfig } from '../firebase/config';
 import { PermissionLevel } from '../types/trustvault';
+
+let csrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+function getCsrfHeaders(): Record<string, string> {
+  return csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
+}
 
 export interface BackendOperationResult<T = undefined> {
   ok: boolean;
@@ -39,15 +49,15 @@ export const BACKEND_ENDPOINTS: BackendEndpointDescriptor[] = [
   {
     functionName: 'uploadDocumentBytes',
     method: 'PUT',
-    purpose: 'Authenticated server-side upload proxy streaming binary file directly into private R2 storage without signed URLs.',
-    requiredPrivilege: 'Admin SDK ID token verification + private R2 write',
+    purpose: 'Authenticated server-side upload proxy streaming binary file directly into private Supabase Storage without signed URLs.',
+    requiredPrivilege: 'Admin SDK ID token verification + private storage write',
     stage: 'Handler implemented (Express / Cloud backend)',
   },
   {
     functionName: 'confirmDocumentUpload',
     method: 'POST',
-    purpose: 'Verifies session expiry, R2 object existence/size/MIME, activates document, and logs one UPLOAD event.',
-    requiredPrivilege: 'Admin SDK + R2 metadata verification + idempotent audit transaction',
+    purpose: 'Verifies session expiry, private storage object existence/size/MIME, activates document, and logs one UPLOAD event.',
+    requiredPrivilege: 'Admin SDK + storage metadata verification + idempotent audit transaction',
     stage: 'Handler implemented (Express / Cloud backend)',
   },
   {
@@ -67,15 +77,15 @@ export const BACKEND_ENDPOINTS: BackendEndpointDescriptor[] = [
   {
     functionName: 'getAuthorizedDocumentAccess',
     method: 'GET',
-    purpose: 'Verifies live permission immediately before streaming private R2 bytes directly (no public or presigned URLs).',
+    purpose: 'Verifies live permission immediately before streaming private storage bytes directly (no public or signed URLs).',
     requiredPrivilege: 'Admin SDK permission recheck + server-side byte stream',
     stage: 'Handler implemented (Express / Cloud backend)',
   },
   {
     functionName: 'deleteDocumentSecure',
     method: 'POST',
-    purpose: 'Atomically locks document, revokes active shares, removes private R2 object, and logs one DELETE event.',
-    requiredPrivilege: 'Admin SDK + R2 delete + retry-safe transactions',
+    purpose: 'Atomically locks document, revokes active shares, removes private storage object, and logs one DELETE event.',
+    requiredPrivilege: 'Admin SDK + private storage delete + retry-safe transactions',
     stage: 'Handler implemented (Express / Cloud backend)',
   },
   {
@@ -129,40 +139,93 @@ function getFunctionsBaseUrl(): string {
   return '/api';
 }
 
-async function getVerifiedBearerToken(): Promise<string> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
-    throw new Error('You must be signed in to perform this operation.');
-  }
-  return currentUser.getIdToken();
+export interface ServerSession {
+  user: {
+    uid: string;
+    email: string;
+    name: string;
+    emailVerified: boolean;
+    isAdmin: boolean;
+  };
+  csrfToken: string;
 }
 
+export async function createServerSession(idToken: string): Promise<boolean> {
+  const response = await fetch(`${getFunctionsBaseUrl()}/sessionLogin`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
+  });
+
+  const result = (await response.json().catch(() => ({}))) as {
+    csrfToken?: string;
+  };
+
+  if (!response.ok || typeof result.csrfToken !== 'string') {
+    setCsrfToken(null);
+    throw new Error('Unable to establish a secure server session.');
+  }
+
+  setCsrfToken(result.csrfToken);
+  return true;
+}
+
+export async function getServerSession(): Promise<ServerSession | null> {
+  const response = await fetch(`${getFunctionsBaseUrl()}/sessionStatus`, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+  });
+
+  if (response.status === 401) {
+    setCsrfToken(null);
+    return null;
+  }
+
+  const result = (await response.json().catch(() => ({}))) as {
+    user?: ServerSession['user'];
+    csrfToken?: string;
+  };
+
+  if (!response.ok || !result.user || typeof result.csrfToken !== 'string') {
+    setCsrfToken(null);
+    throw new Error('Unable to verify the server session.');
+  }
+
+  setCsrfToken(result.csrfToken);
+  return { user: result.user, csrfToken: result.csrfToken };
+}
+
+export async function clearServerSession(): Promise<void> {
+  try {
+    await fetch(`${getFunctionsBaseUrl()}/sessionLogout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getCsrfHeaders(),
+      },
+      body: JSON.stringify({}),
+    });
+  } finally {
+    setCsrfToken(null);
+  }
+}
 async function callJsonEndpoint<TRes>(
   functionName: string,
   method: 'POST' | 'DELETE',
   body: Record<string, unknown>
 ): Promise<BackendOperationResult<TRes>> {
-  let token: string;
-  try {
-    token = await getVerifiedBearerToken();
-  } catch (err) {
-    return {
-      ok: false,
-      pendingBackend: false,
-      statusCode: 401,
-      functionName,
-      message: err instanceof Error ? err.message : 'Authentication required.',
-    };
-  }
-
   const url = `${getFunctionsBaseUrl()}/${functionName}`;
 
   try {
     const response = await fetch(url, {
       method,
+      credentials: 'include',
       headers: {
-        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        ...getCsrfHeaders(),
       },
       body: JSON.stringify(body),
     });
@@ -173,7 +236,7 @@ async function callJsonEndpoint<TRes>(
       parsed = (await response.json()) as Record<string, unknown>;
       parsedIsJson = typeof parsed === 'object' && parsed !== null;
     } catch {
-      // Non-JSON response (e.g., 404 HTML or SPA fallback HTML when backend is not deployed)
+      // Non-JSON response
     }
 
     if (!response.ok) {
@@ -184,7 +247,7 @@ async function callJsonEndpoint<TRes>(
           pendingBackend: true,
           statusCode: 404,
           functionName,
-          message: `Backend endpoint (${functionName}) is not deployed or reachable (Cloud Functions require Blaze; use Express server or Firebase Emulators on Spark).`,
+          message: `Backend endpoint (${functionName}) is not deployed or reachable.`,
         };
       }
       return {
@@ -220,11 +283,10 @@ async function callJsonEndpoint<TRes>(
       ok: false,
       pendingBackend: true,
       functionName,
-      message: `Unable to reach Cloud Function (${functionName}). Deploy Stage 2 functions or start the Firebase Emulator Suite.`,
+      message: `Unable to reach backend endpoint (${functionName}).`,
     };
   }
 }
-
 export async function uploadDocumentSecure(
   file: File,
   onProgress?: (stage: UploadProgressStage) => void
@@ -256,29 +318,16 @@ export async function uploadDocumentSecure(
     };
   }
 
-  let token: string;
-  try {
-    token = await getVerifiedBearerToken();
-  } catch (err) {
-    return {
-      ok: false,
-      pendingBackend: false,
-      statusCode: 401,
-      errorCode: 'UNAUTHENTICATED',
-      functionName: 'uploadDocumentBytes',
-      message: err instanceof Error ? err.message : 'Authentication required.',
-    };
-  }
-
   onProgress?.('uploading');
   try {
     const uploadResponse = await fetch(`${getFunctionsBaseUrl()}/uploadDocumentBytes`, {
       method: 'PUT',
+      credentials: 'include',
       headers: {
-        Authorization: `Bearer ${token}`,
         'Content-Type': mimeType,
         'X-Upload-Session-Id': reqResult.data.sessionId,
         'X-Upload-Token': reqResult.data.uploadToken,
+        ...getCsrfHeaders(),
       },
       body: file,
     });
@@ -420,25 +469,11 @@ export interface AuditIntegrityReport {
 export async function verifyAuditChainIntegrity(): Promise<
   BackendOperationResult<AuditIntegrityReport>
 > {
-  let token: string;
-  try {
-    token = await getVerifiedBearerToken();
-  } catch (err) {
-    return {
-      ok: false,
-      pendingBackend: false,
-      statusCode: 401,
-      functionName: 'verifyAuditIntegrity',
-      message: err instanceof Error ? err.message : 'Authentication required.',
-    };
-  }
-
   try {
     const response = await fetch(`${getFunctionsBaseUrl()}/verifyAuditIntegrity`, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: 'include',
+      cache: 'no-store',
     });
     const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
@@ -476,19 +511,6 @@ export async function fetchAuthorizedDocumentStream(params: {
 }): Promise<
   BackendOperationResult<{ blob: Blob; contentType: string; fileName: string }>
 > {
-  let token: string;
-  try {
-    token = await getVerifiedBearerToken();
-  } catch (err) {
-    return {
-      ok: false,
-      pendingBackend: false,
-      statusCode: 401,
-      functionName: 'getAuthorizedDocumentAccess',
-      message: err instanceof Error ? err.message : 'Authentication required.',
-    };
-  }
-
   const query = new URLSearchParams({
     documentId: params.documentId,
     mode: params.mode,
@@ -499,9 +521,8 @@ export async function fetchAuthorizedDocumentStream(params: {
       `${getFunctionsBaseUrl()}/getAuthorizedDocumentAccess?${query.toString()}`,
       {
         method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        cache: 'no-store',
       }
     );
 

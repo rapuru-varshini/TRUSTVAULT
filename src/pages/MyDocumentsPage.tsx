@@ -363,7 +363,7 @@ export function MyDocumentsPage({
         open={Boolean(detailsTarget)}
         onClose={() => setDetailsTarget(null)}
         title="Document Details"
-        description="Authoritative metadata stored in Cloud Firestore; binary object isolated in private Cloudflare R2."
+        description="Authoritative metadata stored in Cloud Firestore; binary object isolated in private Supabase Storage."
       >
         {detailsTarget && (
           <dl className="space-y-3 text-sm">
@@ -423,7 +423,7 @@ export function MyDocumentsPage({
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         title="Confirm Permanent Deletion"
-        description="Deleting a document revokes all active recipient permissions and removes the private file from Cloudflare R2 storage."
+        description="Deleting a document revokes all active recipient permissions and removes the private file from Supabase Storage."
       >
         <div className="space-y-5">
           <p className="text-sm text-slate-700">

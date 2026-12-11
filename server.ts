@@ -22,7 +22,15 @@ const { ApiError, applySecurityHeaders, sendErrorResponse, withHttpHandler } = r
   ) => (req: Request, res: Response) => Promise<void>;
 };
 
-const { handleRecordLoginAudit } = require('./functions/lib/handlers/authHandlers.js') as {
+const {
+  handleSessionLogin,
+  handleSessionStatus,
+  handleSessionLogout,
+  handleRecordLoginAudit,
+} = require('./functions/lib/handlers/authHandlers.js') as {
+  handleSessionLogin: (req: Request, res: Response) => Promise<void>;
+  handleSessionStatus: (req: Request, res: Response) => Promise<void>;
+  handleSessionLogout: (req: Request, res: Response) => Promise<void>;
   handleRecordLoginAudit: (req: Request, res: Response) => Promise<void>;
 };
 const {
@@ -60,7 +68,7 @@ const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const jsonParser = express.json({ limit: '1mb' });
 const binaryLimit = Number.isFinite(MAX_UPLOAD_SIZE_BYTES)
   ? MAX_UPLOAD_SIZE_BYTES + 1024 * 1024
-  : 51 * 1024 * 1024;
+  : 26 * 1024 * 1024;
 const binaryParser = express.raw({ type: '*/*', limit: binaryLimit });
 
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -95,6 +103,17 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
+app.all('/api/sessionLogin', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
+  void withHttpHandler(['POST'], handleSessionLogin)(req, res);
+});
+
+app.all('/api/sessionStatus', (req: Request, res: Response) => {
+  void withHttpHandler(['GET'], handleSessionStatus)(req, res);
+});
+
+app.all('/api/sessionLogout', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
+  void withHttpHandler(['POST'], handleSessionLogout)(req, res);
+});
 app.all('/api/recordLoginAudit', jsonParser, parseBodyErrorHandler, (req: Request, res: Response) => {
   void withHttpHandler(['POST'], handleRecordLoginAudit)(req, res);
 });

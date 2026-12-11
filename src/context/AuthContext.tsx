@@ -15,7 +15,12 @@ import {
   syncVerifiedUserProfile,
   updateVerifiedUserFullName,
 } from '../services/firestoreService';
-import { recordLoginAudit } from '../services/functionsClient';
+import {
+  clearServerSession,
+  createServerSession,
+  getServerSession,
+  recordLoginAudit,
+} from '../services/functionsClient';
 import { UserProfile } from '../types/trustvault';
 
 interface AuthContextValue {
@@ -35,6 +40,8 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+let serverSessionLoginInProgress = false;
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -45,6 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
+
       if (!firebaseUser) {
         setUserProfile(null);
         setAuthReady(true);
@@ -52,8 +60,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setProfileLoading(true);
+
       try {
         if (firebaseUser.emailVerified) {
+          if (!serverSessionLoginInProgress) {
+            const session = await getServerSession();
+
+            if (!session || session.user.uid !== firebaseUser.uid) {
+              setUser(null);
+              setUserProfile(null);
+              await signOut(auth);
+              return;
+            }
+          }
+
           const synced = await syncVerifiedUserProfile(firebaseUser);
           setUserProfile(synced);
         } else {
@@ -61,7 +81,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUserProfile(existing);
         }
       } catch {
-        // Structured errors are logged in handleFirestoreError; keep auth session stable
         setUserProfile(null);
       } finally {
         setProfileLoading(false);
@@ -71,30 +90,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return unsubscribe;
   }, []);
-
   const login = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
-    // Firebase client authentication completes before an ID token is available to invoke backend endpoints;
-    // recordLoginAudit uses the verified ID token + auth_time + per-attempt ID so retries deduplicate
-    // while distinct logins within the same Unix second are each recorded.
-    const loginAttemptId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
-    const auditResult = await recordLoginAudit({ loginAttemptId });
-    if (auditResult.ok) {
-      setLoginAuditWarning(null);
-    } else if (auditResult.pendingBackend) {
-      setLoginAuditWarning(
-        `Signed in via Firebase Authentication, but the LOGIN security audit event was NOT recorded (${auditResult.message}).`
-      );
-    } else {
-      setLoginAuditWarning(
-        `Signed in via Firebase Authentication, but recording the LOGIN security audit event failed (${auditResult.message}).`
-      );
+    serverSessionLoginInProgress = true;
+
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+
+      if (!credential.user.emailVerified) {
+        setLoginAuditWarning(null);
+        return;
+      }
+
+      const idToken = await credential.user.getIdToken(true);
+      await createServerSession(idToken);
+
+      const loginAttemptId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+
+      const auditResult = await recordLoginAudit({ loginAttemptId });
+
+      if (auditResult.ok) {
+        setLoginAuditWarning(null);
+      } else {
+        setLoginAuditWarning(
+          `Signed in, but the LOGIN security audit event was NOT recorded (${auditResult.message}).`
+        );
+      }
+    } catch (error) {
+      await clearServerSession().catch(() => undefined);
+      throw error;
+    } finally {
+      serverSessionLoginInProgress = false;
     }
   };
-
   const register = async (fullName: string, email: string, password: string) => {
     const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await updateProfile(credential.user, { displayName: fullName.trim() });
@@ -104,9 +134,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     setLoginAuditWarning(null);
-    await signOut(auth);
+    try {
+      await clearServerSession();
+    } finally {
+      await signOut(auth);
+    }
   };
-
   const resendVerification = async () => {
     if (!auth.currentUser) {
       throw new Error('No authenticated user session found.');
@@ -119,14 +152,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await reload(auth.currentUser);
     const refreshed = auth.currentUser;
     setUser(refreshed);
+
     if (refreshed.emailVerified) {
-      const synced = await syncVerifiedUserProfile(refreshed);
-      setUserProfile(synced);
-      return true;
+      serverSessionLoginInProgress = true;
+      try {
+        const idToken = await refreshed.getIdToken(true);
+        await createServerSession(idToken);
+        const synced = await syncVerifiedUserProfile(refreshed);
+        setUserProfile(synced);
+        return true;
+      } finally {
+        serverSessionLoginInProgress = false;
+      }
     }
+
     return false;
   };
-
   const updateDisplayName = async (fullName: string) => {
     if (!auth.currentUser) {
       throw new Error('No authenticated user session found.');

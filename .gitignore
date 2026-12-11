@@ -12,3 +12,5 @@ functions/.secret.local
 functions/lib/
 public/assets/aistudio/
 .aistudio/
+functions/test/express.security.test.ts.bak
+functions/test/supabase.security.test.ts.before-session-auth.bak

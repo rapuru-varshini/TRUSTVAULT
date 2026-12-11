@@ -4,7 +4,7 @@
  */
 
 import { onRequest } from 'firebase-functions/v2/https';
-import { auditHmacSecret } from './config/firebase';
+import { auditHmacSecret, supabaseServiceRoleKey } from './config/firebase';
 import { handleGetAuthorizedDocumentAccess } from './handlers/accessHandlers';
 import { handleGetAuditLogs, handleVerifyAuditIntegrity } from './handlers/auditHandlers';
 import { handleRecordLoginAudit } from './handlers/authHandlers';
@@ -21,6 +21,12 @@ const FUNCTION_OPTIONS = {
   region: 'us-central1',
   cors: false,
   secrets: [auditHmacSecret],
+};
+
+const STORAGE_FUNCTION_OPTIONS = {
+  region: 'us-central1',
+  cors: false,
+  secrets: [auditHmacSecret, supabaseServiceRoleKey],
 };
 
 type CloudRequestHandler = Parameters<typeof onRequest>[0];
@@ -43,12 +49,12 @@ export const requestDocumentUpload = onRequest(
 );
 
 export const uploadDocumentBytes = onRequest(
-  FUNCTION_OPTIONS,
+  STORAGE_FUNCTION_OPTIONS,
   cloudEndpoint(['PUT', 'POST'], handleUploadDocumentBytes)
 );
 
 export const confirmDocumentUpload = onRequest(
-  FUNCTION_OPTIONS,
+  STORAGE_FUNCTION_OPTIONS,
   cloudEndpoint(['POST'], handleConfirmDocumentUpload)
 );
 
@@ -63,12 +69,12 @@ export const revokeDocumentAccess = onRequest(
 );
 
 export const getAuthorizedDocumentAccess = onRequest(
-  FUNCTION_OPTIONS,
+  STORAGE_FUNCTION_OPTIONS,
   cloudEndpoint(['GET', 'POST'], handleGetAuthorizedDocumentAccess)
 );
 
 export const deleteDocumentSecure = onRequest(
-  FUNCTION_OPTIONS,
+  STORAGE_FUNCTION_OPTIONS,
   cloudEndpoint(['POST', 'DELETE'], handleDeleteDocumentSecure)
 );
 

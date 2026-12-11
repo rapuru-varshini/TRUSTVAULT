@@ -3,14 +3,8 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PassThrough, Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import test, { afterEach, beforeEach } from 'node:test';
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  PutObjectCommand,
-} from '@aws-sdk/client-s3';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb, getAuditHmacSecret } from '../src/config/firebase';
 import { handleGetAuthorizedDocumentAccess } from '../src/handlers/accessHandlers';
@@ -27,20 +21,22 @@ import {
   verifyAuditChain,
 } from '../src/services/auditService';
 import { authenticateRequest } from '../src/middleware/auth';
+import { createCsrfToken } from '../src/middleware/sessionSecurity';
 import {
-  getR2ConfigFromEnv,
+  getSupabaseConfigFromEnv,
   PrivateStorageService,
   PutPrivateObjectInput,
-  R2StorageService,
   setPrivateStorageServiceForTests,
   StoredObjectMetadata,
-} from '../src/services/r2StorageService';
+  SupabaseBucketClientLike,
+  SupabaseStorageService,
+} from '../src/services/supabaseStorageService';
 import { ApiError, sendErrorResponse } from '../src/utils/errors';
 
 // ---------------------------------------------------------------------------
-// In-memory PrivateStorageService (simulates private R2 bucket without network)
+// In-memory PrivateStorageService (simulates private Supabase bucket offline)
 // ---------------------------------------------------------------------------
-class InMemoryR2Storage implements PrivateStorageService {
+class InMemoryPrivateStorage implements PrivateStorageService {
   public readonly objects = new Map<
     string,
     { body: Buffer; contentType: string; metadata?: Record<string, string> }
@@ -247,7 +243,16 @@ function createMockReq(options: {
   req.method = options.method || 'POST';
   req.headers = { ...(options.headers || {}) };
   if (options.token) {
-    req.headers.authorization = `Bearer ${options.token}`;
+    const sessionKey = options.token.startsWith('tok_')
+      ? options.token.slice(4)
+      : options.token;
+    const sessionCookie = `session_${sessionKey}`;
+
+    req.headers.cookie = `tv_session=${sessionCookie}`;
+
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+      req.headers['x-csrf-token'] = createCsrfToken(sessionCookie);
+    }
   }
   req.body = options.rawBody ?? options.body ?? {};
   req.rawBody = options.rawBody;
@@ -299,111 +304,225 @@ function createMockRes() {
 }
 
 // ---------------------------------------------------------------------------
-// 1. R2 Config & S3-Compatible SDK Unit Tests
+// 1. Supabase Storage Config & SDK Unit Tests
 // ---------------------------------------------------------------------------
-test('R2 config fails closed on missing or placeholder env variables and never leaks secrets', () => {
+test('Supabase storage config fails closed on missing, invalid, or placeholder env variables and never leaks secrets', () => {
   assert.throws(
-    () => getR2ConfigFromEnv({}),
-    (err: unknown) => err instanceof ApiError && err.statusCode === 500 && err.code === 'R2_STORAGE_MISCONFIGURED'
+    () => getSupabaseConfigFromEnv({}),
+    (err: unknown) =>
+      err instanceof ApiError && err.statusCode === 500 && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
   );
 
   assert.throws(
     () =>
-      getR2ConfigFromEnv({
-        R2_ACCOUNT_ID: 'your_r2_account_id',
-        R2_ACCESS_KEY_ID: 'key_123456',
-        R2_SECRET_ACCESS_KEY: 'secret_123456',
-        R2_BUCKET_NAME: 'trustvault-private',
+      getSupabaseConfigFromEnv({
+        SUPABASE_URL: 'https://your-project.supabase.co',
+        SUPABASE_STORAGE_BUCKET: 'trustvault-documents',
+        SUPABASE_SERVICE_ROLE_KEY: 'test_service_role_key_1234567890',
       }),
-    (err: unknown) => err instanceof ApiError && err.code === 'R2_STORAGE_MISCONFIGURED'
+    (err: unknown) =>
+      err instanceof ApiError && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
   );
 
-  const cfg = getR2ConfigFromEnv({
-    R2_ACCOUNT_ID: 'acct_12345678',
-    R2_ACCESS_KEY_ID: 'r2_access_key_test',
-    R2_SECRET_ACCESS_KEY: 'r2_secret_key_test',
-    R2_BUCKET_NAME: 'trustvault-private-docs',
+  assert.throws(
+    () =>
+      getSupabaseConfigFromEnv({
+        SUPABASE_URL: 'http://insecure.supabase.co',
+        SUPABASE_STORAGE_BUCKET: 'trustvault-documents',
+        SUPABASE_SERVICE_ROLE_KEY: 'test_service_role_key_1234567890',
+      }),
+    (err: unknown) =>
+      err instanceof ApiError && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
+  );
+
+  const secretCandidate = 'your_service_role_key';
+  assert.throws(
+    () =>
+      getSupabaseConfigFromEnv({
+        SUPABASE_URL: 'https://exampleproj.supabase.co',
+        SUPABASE_STORAGE_BUCKET: 'trustvault-documents',
+        SUPABASE_SERVICE_ROLE_KEY: secretCandidate,
+      }),
+    (err: unknown) =>
+      err instanceof ApiError &&
+      err.code === 'PRIVATE_STORAGE_MISCONFIGURED' &&
+      !err.message.includes(secretCandidate)
+  );
+
+  const cfg = getSupabaseConfigFromEnv({
+    SUPABASE_URL: 'https://exampleproj.supabase.co/',
+    SUPABASE_STORAGE_BUCKET: 'trustvault-documents',
+    SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_key_value_1234567890',
   });
-  assert.equal(cfg.accountId, 'acct_12345678');
-  assert.equal(cfg.bucketName, 'trustvault-private-docs');
+  assert.equal(cfg.url, 'https://exampleproj.supabase.co');
+  assert.equal(cfg.bucketName, 'trustvault-documents');
 });
 
-test('R2StorageService issues S3 commands with private CacheControl and handles 404/NotFound cleanly', async () => {
-  const sentCommands: unknown[] = [];
-  const fakeStream = new PassThrough();
-  fakeStream.end(Buffer.from('r2-bytes'));
+test('SupabaseStorageService uploads, inspects metadata, streams Web ReadableStream, deletes, and handles structured errors cleanly', async () => {
+  const uploadCalls: Array<{ path: string; body: Buffer; options?: Record<string, unknown> }> = [];
+  const removeCalls: string[][] = [];
 
-  const mockS3 = {
-    async send(command: unknown) {
-      sentCommands.push(command);
-      if (command instanceof PutObjectCommand) {
-        return { ETag: '"etag-1"' };
+  const mockBucket: SupabaseBucketClientLike = {
+    async upload(pathArg, fileBody, fileOptions) {
+      uploadCalls.push({ path: pathArg, body: fileBody, options: fileOptions });
+      if (pathArg === 'forbidden.txt') {
+        return {
+          data: null,
+          error: { status: 403, statusCode: '403', code: 'AccessDenied', message: 'Forbidden' },
+        };
       }
-      if (command instanceof HeadObjectCommand) {
-        if (command.input.Key === 'missing.txt') {
-          const err = new Error('NotFound');
-          err.name = 'NotFound';
-          throw err;
-        }
-        return { ContentLength: 8, ContentType: 'text/plain; charset=utf-8' };
+      if (pathArg === 'oversized.txt') {
+        return {
+          data: null,
+          error: { status: 413, statusCode: '413', code: 'PayloadTooLarge', message: 'Too large' },
+        };
       }
-      if (command instanceof GetObjectCommand) {
-        if (command.input.Key === 'missing.txt') {
-          const err = new Error('NoSuchKey');
-          err.name = 'NoSuchKey';
-          throw err;
-        }
-        return { Body: fakeStream };
+      return {
+        data: { id: 'obj_1', path: pathArg, fullPath: `trustvault-documents/${pathArg}` },
+        error: null,
+      };
+    },
+    async info(pathArg) {
+      if (pathArg === 'missing.txt') {
+        return {
+          data: null,
+          error: { status: 404, statusCode: '404', code: 'NoSuchKey', message: 'Object not found' },
+        };
       }
-      if (command instanceof DeleteObjectCommand) {
-        return {};
+      if (pathArg === 'auth-error.txt') {
+        return {
+          data: null,
+          error: { status: 401, statusCode: '401', code: 'InvalidJWT', message: 'Bad JWT' },
+        };
       }
-      throw new Error('Unexpected S3 command');
+      return {
+        data: { size: 14, contentType: 'text/plain; charset=utf-8' },
+        error: null,
+      };
+    },
+    download(pathArg) {
+      return {
+        async asStream() {
+          if (pathArg === 'missing.txt') {
+            return {
+              data: null,
+              error: { status: 404, statusCode: '404', code: 'NoSuchKey', message: 'Not found' },
+            };
+          }
+          if (pathArg === 'network-err.txt') {
+            return {
+              data: null,
+              error: { status: 502, statusCode: '502', message: 'Upstream failure' },
+            };
+          }
+          const webStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('supabase-'));
+              controller.enqueue(new TextEncoder().encode('bytes'));
+              controller.close();
+            },
+          });
+          return { data: webStream, error: null };
+        },
+      };
+    },
+    async remove(paths) {
+      removeCalls.push(paths);
+      if (paths[0] === 'delete-denied.txt') {
+        return {
+          data: null,
+          error: { status: 403, statusCode: '403', code: 'AccessDenied', message: 'Denied' },
+        };
+      }
+      return { data: [], error: null };
     },
   };
 
-  const service = new R2StorageService(
+  const service = new SupabaseStorageService(
     {
-      accountId: 'acct_12345678',
-      accessKeyId: 'access_test',
-      secretAccessKey: 'secret_test',
-      bucketName: 'trustvault-private-docs',
+      url: 'https://exampleproj.supabase.co',
+      bucketName: 'trustvault-documents',
+      serviceRoleKey: 'sb_secret_test_key_value_1234567890',
     },
-    mockS3
+    mockBucket
   );
 
+  // 1. Upload passes no-store cacheControl ('0') and upsert: false
   await service.putObject({
     key: 'vault/u1/doc_1/report.txt',
-    body: Buffer.from('r2-bytes'),
+    body: Buffer.from('supabase-bytes'),
     contentType: 'text/plain',
     metadata: { ownerid: 'u1', documentid: 'doc_1' },
   });
+  assert.equal(uploadCalls.length, 1);
+  assert.equal(uploadCalls[0].path, 'vault/u1/doc_1/report.txt');
+  assert.equal(uploadCalls[0].options?.cacheControl, '0');
+  assert.equal(uploadCalls[0].options?.upsert, false);
+  assert.equal(uploadCalls[0].options?.contentType, 'text/plain');
 
-  const putCmd = sentCommands[0] as PutObjectCommand;
-  assert.equal(putCmd.input.Bucket, 'trustvault-private-docs');
-  assert.equal(putCmd.input.Key, 'vault/u1/doc_1/report.txt');
-  assert.equal(putCmd.input.CacheControl, 'no-store, private');
-  assert.equal(putCmd.input.ACL, undefined);
+  await assert.rejects(
+    () =>
+      service.putObject({
+        key: 'forbidden.txt',
+        body: Buffer.from('x'),
+        contentType: 'text/plain',
+      }),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 500 && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
+  );
 
+  await assert.rejects(
+    () =>
+      service.putObject({
+        key: 'oversized.txt',
+        body: Buffer.from('x'),
+        contentType: 'text/plain',
+      }),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 413 && err.code === 'FILE_TOO_LARGE'
+  );
+
+  // 2. Metadata inspection & structured 404 / auth error handling
   const meta = await service.headObject('vault/u1/doc_1/report.txt');
-  assert.deepEqual(meta, { sizeBytes: 8, contentType: 'text/plain' });
+  assert.deepEqual(meta, { sizeBytes: 14, contentType: 'text/plain' });
 
   const missingMeta = await service.headObject('missing.txt');
   assert.equal(missingMeta, null);
 
+  await assert.rejects(
+    () => service.headObject('auth-error.txt'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 500 && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
+  );
+
+  // 3. Web ReadableStream -> Node Readable conversion and error mapping
   const stream = await service.getObjectStream('vault/u1/doc_1/report.txt');
-  assert.ok(stream);
+  const receivedChunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    stream.on('data', (chunk: Buffer) => receivedChunks.push(Buffer.from(chunk)));
+    stream.on('end', () => resolve());
+    stream.on('error', reject);
+  });
+  assert.equal(Buffer.concat(receivedChunks).toString('utf8'), 'supabase-bytes');
 
   await assert.rejects(
     () => service.getObjectStream('missing.txt'),
     (err: unknown) => err instanceof ApiError && err.statusCode === 404 && err.code === 'STORAGE_OBJECT_MISSING'
   );
 
+  await assert.rejects(
+    () => service.getObjectStream('network-err.txt'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 500 && err.code === 'STREAM_FAILED'
+  );
+
+  // 4. Delete object & structured permission failure
   await service.deleteObject('vault/u1/doc_1/report.txt');
-  assert.ok(sentCommands[5] instanceof DeleteObjectCommand);
+  assert.deepEqual(removeCalls[0], ['vault/u1/doc_1/report.txt']);
+
+  await assert.rejects(
+    () => service.deleteObject('delete-denied.txt'),
+    (err: unknown) => err instanceof ApiError && err.statusCode === 500 && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
+  );
 });
 
-test('Frontend source never references R2 credentials or @aws-sdk/client-s3', () => {
+test('Frontend source never references Supabase secrets, storage SDK, or legacy R2 credentials', () => {
   const srcRoot = path.resolve(__dirname, '../../src');
   const files: string[] = [];
   const walk = (dir: string) => {
@@ -415,7 +534,16 @@ test('Frontend source never references R2 credentials or @aws-sdk/client-s3', ()
   };
   walk(srcRoot);
 
-  const forbidden = ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ACCOUNT_ID', '@aws-sdk/client-s3'];
+  const forbidden = [
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'SUPABASE_URL',
+    'SUPABASE_STORAGE_BUCKET',
+    '@supabase/supabase-js',
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+    'R2_ACCOUNT_ID',
+    '@aws-sdk/client-s3',
+  ];
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
     for (const token of forbidden) {
@@ -425,14 +553,15 @@ test('Frontend source never references R2 credentials or @aws-sdk/client-s3', ()
 });
 
 // ---------------------------------------------------------------------------
-// 2. End-to-End Handler Security Tests with R2 Storage & Audit Chain
+// 2. End-to-End Handler Security Tests with Private Storage & Audit Chain
 // ---------------------------------------------------------------------------
-let memoryR2: InMemoryR2Storage;
+let memoryStorage: InMemoryPrivateStorage;
 let memoryDb: InMemoryFirestore;
 let origSecret: string | undefined;
 let origCollection: typeof adminDb.collection;
 let origRunTx: typeof adminDb.runTransaction;
 let origVerifyIdToken: typeof adminAuth.verifyIdToken;
+let origVerifySessionCookie: typeof adminAuth.verifySessionCookie;
 let origGetUserByEmail: typeof adminAuth.getUserByEmail;
 
 const USERS = {
@@ -462,13 +591,14 @@ beforeEach(() => {
   origSecret = process.env.AUDIT_HMAC_SECRET;
   process.env.AUDIT_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
 
-  memoryR2 = new InMemoryR2Storage();
-  setPrivateStorageServiceForTests(memoryR2);
+  memoryStorage = new InMemoryPrivateStorage();
+  setPrivateStorageServiceForTests(memoryStorage);
 
   memoryDb = new InMemoryFirestore();
   origCollection = adminDb.collection.bind(adminDb);
   origRunTx = adminDb.runTransaction.bind(adminDb);
   origVerifyIdToken = adminAuth.verifyIdToken.bind(adminAuth);
+  origVerifySessionCookie = adminAuth.verifySessionCookie.bind(adminAuth);
   origGetUserByEmail = adminAuth.getUserByEmail.bind(adminAuth);
 
   (adminDb as unknown as { collection: unknown }).collection = (name: string) =>
@@ -492,6 +622,20 @@ beforeEach(() => {
     };
   };
 
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = async (cookie: string) => {
+    const found = Object.entries(USERS).find(([key]) => `session_${key}` === cookie);
+    if (!found) {
+      throw new Error('Invalid session cookie');
+    }
+    const u = found[1];
+    return {
+      uid: u.uid,
+      email: u.email,
+      name: u.name,
+      email_verified: u.emailVerified,
+      auth_time: Math.floor(Date.now() / 1000),
+    };
+  };
   (adminAuth as unknown as { getUserByEmail: unknown }).getUserByEmail = async (email: string) => {
     const found = Object.values(USERS).find((u) => u.email === email.toLowerCase());
     if (!found) {
@@ -514,6 +658,7 @@ afterEach(() => {
   (adminDb as unknown as { collection: unknown }).collection = origCollection;
   (adminDb as unknown as { runTransaction: unknown }).runTransaction = origRunTx;
   (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = origVerifyIdToken;
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = origVerifySessionCookie;
   (adminAuth as unknown as { getUserByEmail: unknown }).getUserByEmail = origGetUserByEmail;
   if (origSecret === undefined) {
     delete process.env.AUDIT_HMAC_SECRET;
@@ -522,8 +667,8 @@ afterEach(() => {
   }
 });
 
-test('End-to-end R2 upload, view, download, unauthorized access, immediate revocation, deletion, and audit chain', async () => {
-  const secretContent = Buffer.from('Confidential R2 Document Body', 'utf8');
+test('End-to-end Supabase storage upload, view, download, unauthorized access, immediate revocation, deletion, and audit chain', async () => {
+  const secretContent = Buffer.from('Confidential Private Storage Document Body', 'utf8');
 
   // 1. Unauthenticated & unverified rejections
   await assert.rejects(
@@ -547,7 +692,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
     (err: unknown) => err instanceof ApiError && err.statusCode === 403 && err.code === 'EMAIL_NOT_VERIFIED'
   );
 
-  // 2. Three-step upload session state machine -> stored privately in R2
+  // 2. Three-step upload session state machine -> stored privately in Supabase Storage
   const reqUploadRes = createMockRes();
   await handleRequestDocumentUpload(
     createMockReq({
@@ -584,7 +729,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
     putRes.res as never
   );
   assert.equal(putRes.res.statusCode, 200);
-  assert.equal(memoryR2.objects.has(storagePath), true);
+  assert.equal(memoryStorage.objects.has(storagePath), true);
 
   // Replay of single-use upload token must fail (409)
   await assert.rejects(
@@ -635,7 +780,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
       ),
     (err: unknown) => err instanceof ApiError && err.statusCode === 404
   );
-  assert.equal(memoryR2.getStreamCalls, 0);
+  assert.equal(memoryStorage.getStreamCalls, 0);
 
   // 4. Grant VIEW and DOWNLOAD shares
   const grantViewRes = createMockRes();
@@ -674,8 +819,8 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
   assert.match(viewRes.headers.get('content-disposition') || '', /^inline;/);
   assert.match(viewRes.headers.get('cache-control') || '', /no-store/);
 
-  // 6. VIEW recipient cannot DOWNLOAD (403 DOWNLOAD_FORBIDDEN, zero extra R2 stream reads)
-  const streamsBeforeForbiddenDl = memoryR2.getStreamCalls;
+  // 6. VIEW recipient cannot DOWNLOAD (403 DOWNLOAD_FORBIDDEN, zero extra stream reads)
+  const streamsBeforeForbiddenDl = memoryStorage.getStreamCalls;
   await assert.rejects(
     () =>
       handleGetAuthorizedDocumentAccess(
@@ -688,7 +833,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
       ),
     (err: unknown) => err instanceof ApiError && err.statusCode === 403 && err.code === 'DOWNLOAD_FORBIDDEN'
   );
-  assert.equal(memoryR2.getStreamCalls, streamsBeforeForbiddenDl);
+  assert.equal(memoryStorage.getStreamCalls, streamsBeforeForbiddenDl);
 
   // 7. DOWNLOAD recipient can DOWNLOAD (attachment)
   const dlRes = createMockRes();
@@ -704,7 +849,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
   assert.equal(dlRes.res.bodyBuffer().toString('utf8'), secretContent.toString('utf8'));
   assert.match(dlRes.headers.get('content-disposition') || '', /^attachment;/);
 
-  // 8. Immediate revocation blocks VIEW immediately with zero R2 stream opened
+  // 8. Immediate revocation blocks VIEW immediately with zero storage stream opened
   const revokeRes = createMockRes();
   await handleRevokeDocumentAccess(
     createMockReq({ token: 'tok_owner', body: { shareId: viewShareId } }) as never,
@@ -712,7 +857,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
   );
   assert.equal(revokeRes.res.statusCode, 200);
 
-  const streamsBeforeRevokedRead = memoryR2.getStreamCalls;
+  const streamsBeforeRevokedRead = memoryStorage.getStreamCalls;
   await assert.rejects(
     () =>
       handleGetAuthorizedDocumentAccess(
@@ -725,9 +870,9 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
       ),
     (err: unknown) => err instanceof ApiError && err.statusCode === 403 && err.code === 'ACCESS_REVOKED'
   );
-  assert.equal(memoryR2.getStreamCalls, streamsBeforeRevokedRead);
+  assert.equal(memoryStorage.getStreamCalls, streamsBeforeRevokedRead);
 
-  // 9. Non-owner cannot delete (403), owner delete removes R2 object & revokes remaining shares
+  // 9. Non-owner cannot delete (403), owner delete removes storage object & revokes remaining shares
   await assert.rejects(
     () =>
       handleDeleteDocumentSecure(
@@ -743,7 +888,7 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
     deleteRes.res as never
   );
   assert.equal(deleteRes.res.statusCode, 200);
-  assert.equal(memoryR2.objects.has(storagePath), false);
+  assert.equal(memoryStorage.objects.has(storagePath), false);
 
   await assert.rejects(
     () =>
@@ -781,30 +926,30 @@ test('End-to-end R2 upload, view, download, unauthorized access, immediate revoc
 });
 
 test('Auth middleware distinguishes invalid user tokens from Firebase Admin IAM/backend failures', async () => {
-  // 1. Genuine invalid/expired user token -> 401 INVALID_TOKEN
-  (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = async () => {
-    const err = new Error('Firebase ID token has expired.') as Error & { code: string };
-    err.code = 'auth/id-token-expired';
+  // 1. Genuine invalid/expired session cookie -> 401 INVALID_TOKEN
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = async () => {
+    const err = new Error('Firebase session cookie has expired.') as Error & { code: string };
+    err.code = 'auth/session-cookie-expired';
     throw err;
   };
   await assert.rejects(
     () => authenticateRequest(createMockReq({ token: 'expired_jwt' }) as never),
-    (err: unknown) => err instanceof ApiError && err.statusCode === 401 && err.code === 'INVALID_TOKEN'
+    (err: unknown) => err instanceof ApiError && err.statusCode === 401 && err.code === 'SESSION_EXPIRED'
   );
 
-  // 2. Revoked user token -> 401 TOKEN_REVOKED
-  (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = async () => {
+  // 2. Revoked session cookie -> 401 TOKEN_REVOKED
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = async () => {
     const err = new Error('Token revoked') as Error & { code: string };
-    err.code = 'auth/id-token-revoked';
+    err.code = 'auth/session-cookie-revoked';
     throw err;
   };
   await assert.rejects(
     () => authenticateRequest(createMockReq({ token: 'revoked_jwt' }) as never),
-    (err: unknown) => err instanceof ApiError && err.statusCode === 401 && err.code === 'TOKEN_REVOKED'
+    (err: unknown) => err instanceof ApiError && err.statusCode === 401 && err.code === 'SESSION_REVOKED'
   );
 
   // 3. Identity Toolkit / Admin backend internal error -> 500 AUTH_BACKEND_MISCONFIGURED (never 401)
-  (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = async () => {
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = async () => {
     const err = new Error(
       'https://console.developers.google.com/apis/api/identitytoolkit.googleapis.com/overview?project=1018618956575'
     ) as Error & { code: string };
@@ -818,7 +963,7 @@ test('Auth middleware distinguishes invalid user tokens from Firebase Admin IAM/
   );
 
   // 4. Firestore admins/{uid} lookup PERMISSION_DENIED -> 500 FIREBASE_ADMIN_PERMISSION_DENIED
-  (adminAuth as unknown as { verifyIdToken: unknown }).verifyIdToken = async () => ({
+  (adminAuth as unknown as { verifySessionCookie: unknown }).verifySessionCookie = async () => ({
     uid: USERS.owner.uid,
     email: USERS.owner.email,
     name: USERS.owner.name,
@@ -876,8 +1021,8 @@ test('Upload failure logs safely and marks session UPLOAD_FAILED without silent 
     async putObject() {
       throw new ApiError(
         500,
-        'R2_STORAGE_MISCONFIGURED',
-        'Cloudflare R2 configuration variable R2_ACCOUNT_ID is missing or invalid.'
+        'PRIVATE_STORAGE_MISCONFIGURED',
+        'Private storage configuration variable SUPABASE_URL is missing or invalid.'
       );
     },
     async headObject() {
@@ -910,7 +1055,7 @@ test('Upload failure logs safely and marks session UPLOAD_FAILED without silent 
           }) as never,
           createMockRes().res as never
         ),
-      (err: unknown) => err instanceof ApiError && err.code === 'R2_STORAGE_MISCONFIGURED'
+      (err: unknown) => err instanceof ApiError && err.code === 'PRIVATE_STORAGE_MISCONFIGURED'
     );
   } finally {
     console.error = origConsoleError;
@@ -918,7 +1063,7 @@ test('Upload failure logs safely and marks session UPLOAD_FAILED without silent 
 
   const sessionDoc = memoryDb.store.get('uploadSessions')?.get(sessionId);
   assert.equal(sessionDoc?.status, 'UPLOAD_FAILED');
-  assert.equal(sessionDoc?.failureCode, 'R2_STORAGE_MISCONFIGURED');
+  assert.equal(sessionDoc?.failureCode, 'PRIVATE_STORAGE_MISCONFIGURED');
   assert.equal(loggedErrors.length, 1);
   assert.equal(JSON.stringify(loggedErrors).includes(uploadToken), false);
 });

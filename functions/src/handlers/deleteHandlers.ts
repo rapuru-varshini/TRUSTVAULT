@@ -4,7 +4,7 @@ import type { Request } from 'firebase-functions/v2/https';
 import { adminDb } from '../config/firebase';
 import { assertOwnerOrAdmin, authenticateRequest } from '../middleware/auth';
 import { commitAuditTxWrite, readAuditTxContext } from '../services/auditService';
-import { getPrivateStorageService } from '../services/r2StorageService';
+import { getPrivateStorageService } from '../services/supabaseStorageService';
 import { ApiError } from '../utils/errors';
 import { validateId } from '../utils/validation';
 
@@ -116,7 +116,7 @@ export async function handleDeleteDocumentSecure(req: Request, res: Response): P
     return;
   }
 
-  // Phase 2: Delete private R2 object BEFORE marking document DELETED.
+  // Phase 2: Delete private storage object BEFORE marking document DELETED.
   // Transient errors abort before Phase 3, leaving status === DELETING for safe retry recovery.
   await getPrivateStorageService().deleteObject(phase1Result.storagePath);
 

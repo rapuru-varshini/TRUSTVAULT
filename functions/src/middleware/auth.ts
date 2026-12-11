@@ -1,6 +1,9 @@
 import type { Request } from 'firebase-functions/v2/https';
 import { adminAuth, adminDb } from '../config/firebase';
 import { ApiError, classifyFirebaseAdminError } from '../utils/errors';
+import { assertValidCsrfToken } from './sessionSecurity';
+
+export const SESSION_COOKIE_NAME = 'tv_session';
 
 export interface AuthenticatedActor {
   uid: string;
@@ -15,46 +18,73 @@ export interface AuthenticateOptions {
   allowUnverifiedEmail?: boolean;
 }
 
+function getSessionCookie(req: Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (typeof cookieHeader !== 'string') return null;
+
+  for (const part of cookieHeader.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+
+    const name = part.slice(0, separator).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+
+    const value = part.slice(separator + 1).trim();
+    return value || null;
+  }
+
+  return null;
+}
+
 export async function authenticateRequest(
   req: Request,
   options: AuthenticateOptions = {}
 ): Promise<AuthenticatedActor> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-    throw new ApiError(401, 'UNAUTHENTICATED', 'Missing or malformed Authorization Bearer token.');
+  const sessionCookie = getSessionCookie(req);
+
+  if (!sessionCookie) {
+    throw new ApiError(
+      401,
+      'UNAUTHENTICATED',
+      'A valid authentication session is required.'
+    );
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    throw new ApiError(401, 'UNAUTHENTICATED', 'Authorization token is empty.');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+    assertValidCsrfToken(req, sessionCookie);
   }
 
   let decoded;
   try {
-    decoded = await adminAuth.verifyIdToken(token, true);
+    decoded = await adminAuth.verifySessionCookie(sessionCookie, true);
   } catch (error: unknown) {
     const code =
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : '';
-    if (code === 'auth/id-token-revoked') {
-      throw new ApiError(401, 'TOKEN_REVOKED', 'Authentication token has been revoked.');
+
+    if (code === 'auth/session-cookie-revoked') {
+      throw new ApiError(401, 'SESSION_REVOKED', 'Your authentication session has been revoked.');
+    }
+
+    if (code === 'auth/session-cookie-expired') {
+      throw new ApiError(401, 'SESSION_EXPIRED', 'Your authentication session has expired.');
     }
 
     const adminBackendError = classifyFirebaseAdminError(error);
     if (adminBackendError) {
-      console.error('Firebase Admin Auth backend verification failure:', {
+      console.error('Firebase Admin session verification failure:', {
         code: code || undefined,
         message: error instanceof Error ? error.message : String(error),
       });
       throw adminBackendError;
     }
 
-    throw new ApiError(401, 'INVALID_TOKEN', 'Invalid or expired Firebase ID token.');
+    throw new ApiError(401, 'INVALID_SESSION', 'Invalid or expired authentication session.');
   }
 
   if (!decoded.uid || !decoded.email) {
-    throw new ApiError(401, 'UNAUTHENTICATED', 'Token does not carry a valid user identity.');
+    throw new ApiError(401, 'UNAUTHENTICATED', 'Session does not carry a valid user identity.');
   }
 
   const emailVerified = decoded.email_verified === true;
@@ -66,7 +96,6 @@ export async function authenticateRequest(
     );
   }
 
-  // Admin status is resolved strictly from trusted server-side Firestore admins/{uid} document
   let adminSnap;
   try {
     adminSnap = await adminDb.collection('admins').doc(decoded.uid).get();
@@ -81,6 +110,7 @@ export async function authenticateRequest(
     }
     throw error;
   }
+
   const isAdmin = adminSnap.exists && adminSnap.data()?.active === true;
 
   const displayName =

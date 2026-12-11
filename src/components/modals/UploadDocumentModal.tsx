@@ -12,7 +12,7 @@ interface UploadDocumentModalProps {
   onClose: () => void;
 }
 
-const MAX_CLIENT_FILE_BYTES = 50 * 1024 * 1024; // 50 MB validation limit
+const MAX_CLIENT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB validation limit
 
 const UPLOAD_STAGE_STEPS: Array<{
   key: UploadProgressStage;
@@ -26,7 +26,7 @@ const UPLOAD_STAGE_STEPS: Array<{
   },
   {
     key: 'uploading',
-    label: '2. Stream document bytes to private R2 storage',
+    label: '2. Stream document bytes to private storage',
     buttonText: 'Uploading to Private Storage...',
   },
   {
@@ -92,7 +92,7 @@ export function UploadDocumentModal({
       setFeedback({
         variant: 'error',
         title: 'File exceeds size limit',
-        message: 'Maximum supported file size is 50 MB per confidential document.',
+        message: 'Maximum supported file size is 25 MB per confidential document.',
       });
       setSelectedFile(null);
       return;
@@ -166,7 +166,7 @@ export function UploadDocumentModal({
       open={open}
       onClose={resetAndClose}
       title="Upload Confidential Document"
-      description="Files are routed exclusively through the authenticated backend to private Cloudflare R2 storage. No public or presigned URLs are created."
+      description="Files are routed exclusively through the authenticated backend to private Supabase Storage. No public or signed URLs are created."
     >
       <form onSubmit={handleSubmit} className="space-y-5">
         {feedback && (
@@ -192,7 +192,7 @@ export function UploadDocumentModal({
             <p className="mt-1 text-xs text-slate-500">
               {selectedFile
                 ? `${getFileTypeLabel(selectedFile.type || '', selectedFile.name)} · ${formatBytes(selectedFile.size)}`
-                : 'PDF, Office documents, CSV, text, or images up to 50 MB'}
+                : 'PDF, Office documents, CSV, text, or images up to 25 MB'}
             </p>
             <input
               ref={fileInputRef}

@@ -11,13 +11,13 @@ import {
   PutPrivateObjectInput,
   setPrivateStorageServiceForTests,
   StoredObjectMetadata,
-} from '../src/services/r2StorageService';
+} from '../src/services/supabaseStorageService';
 import { ApiError } from '../src/utils/errors';
 
 const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const API_KEY = 'fake-emulator-api-key';
 
-class InMemoryR2Storage implements PrivateStorageService {
+class InMemoryPrivateStorage implements PrivateStorageService {
   public readonly objects = new Map<string, { body: Buffer; contentType: string }>();
 
   async putObject(input: PutPrivateObjectInput): Promise<void> {
@@ -91,7 +91,7 @@ async function createAndSignIn(
 
 let server: http.Server;
 let baseUrl: string;
-let memoryR2: InMemoryR2Storage;
+let memoryStorage: InMemoryPrivateStorage;
 let owner: EmulatorUser;
 let viewer: EmulatorUser;
 let downloader: EmulatorUser;
@@ -109,8 +109,8 @@ before(async () => {
     { method: 'DELETE' }
   );
 
-  memoryR2 = new InMemoryR2Storage();
-  setPrivateStorageServiceForTests(memoryR2);
+  memoryStorage = new InMemoryPrivateStorage();
+  setPrivateStorageServiceForTests(memoryStorage);
 
   owner = await createAndSignIn('emu-owner@trustvault.test', 'Emulator Owner', true);
   viewer = await createAndSignIn('emu-viewer@trustvault.test', 'Emulator Viewer', true);

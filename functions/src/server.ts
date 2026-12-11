@@ -10,7 +10,7 @@ import express, {
 import { MAX_UPLOAD_SIZE_BYTES } from './config/firebase';
 import { handleGetAuthorizedDocumentAccess } from './handlers/accessHandlers';
 import { handleGetAuditLogs, handleVerifyAuditIntegrity } from './handlers/auditHandlers';
-import { handleRecordLoginAudit } from './handlers/authHandlers';
+import { handleRecordLoginAudit, handleSessionLogin, handleSessionLogout, handleSessionStatus } from './handlers/authHandlers';
 import { handleDeleteDocumentSecure } from './handlers/deleteHandlers';
 import { handleGrantDocumentAccess, handleRevokeDocumentAccess } from './handlers/sharingHandlers';
 import {
@@ -70,7 +70,7 @@ export function createApiRouter(): express.Router {
   const jsonParser = express.json({ limit: '1mb' });
   const binaryLimit = Number.isFinite(MAX_UPLOAD_SIZE_BYTES)
     ? MAX_UPLOAD_SIZE_BYTES + 1024 * 1024
-    : 51 * 1024 * 1024;
+    : 26 * 1024 * 1024;
   const binaryParser = express.raw({
     type: () => true,
     limit: binaryLimit,
@@ -80,6 +80,9 @@ export function createApiRouter(): express.Router {
     res.status(200).json({ ok: true, status: 'ok', service: 'TrustVault API' });
   });
 
+  router.all('/sessionLogin', jsonParser, parseBodyErrorHandler, endpoint(['POST'], handleSessionLogin));
+  router.all('/sessionStatus', endpoint(['GET'], handleSessionStatus));
+  router.all('/sessionLogout', jsonParser, parseBodyErrorHandler, endpoint(['POST'], handleSessionLogout));
   router.all('/recordLoginAudit', jsonParser, parseBodyErrorHandler, endpoint(['POST'], handleRecordLoginAudit));
   router.all(
     '/requestDocumentUpload',

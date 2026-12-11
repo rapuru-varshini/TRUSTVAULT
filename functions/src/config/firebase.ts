@@ -50,15 +50,23 @@ export const adminDb =
     : getFirestore(app);
 
 // Configurable upload and session security bounds
-export const MAX_UPLOAD_SIZE_BYTES = Number.parseInt(
-  process.env.MAX_UPLOAD_SIZE_BYTES || String(50 * 1024 * 1024),
+const parsedMaxUploadBytes = Number.parseInt(
+  process.env.MAX_UPLOAD_SIZE_BYTES || String(25 * 1024 * 1024),
   10
-); // Default 50 MB
+);
+export const MAX_UPLOAD_SIZE_BYTES =
+  Number.isFinite(parsedMaxUploadBytes) && parsedMaxUploadBytes > 0
+    ? parsedMaxUploadBytes
+    : 25 * 1024 * 1024; // Default 25 MB
 
-export const UPLOAD_SESSION_TTL_MS = Number.parseInt(
+const parsedSessionTtlMs = Number.parseInt(
   process.env.UPLOAD_SESSION_TTL_MS || String(5 * 60 * 1000),
   10
-); // Default 5 minutes
+);
+export const UPLOAD_SESSION_TTL_MS =
+  Number.isFinite(parsedSessionTtlMs) && parsedSessionTtlMs > 0
+    ? parsedSessionTtlMs
+    : 5 * 60 * 1000; // Default 5 minutes
 
 export const ALLOWED_MIME_TYPES = new Set<string>([
   'application/pdf',
@@ -74,8 +82,9 @@ export const ALLOWED_MIME_TYPES = new Set<string>([
   'image/webp',
 ]);
 
-// Firebase Secret Manager binding for tamper-evident audit checkpoint HMAC signing
+// Firebase Secret Manager bindings for audit signing and private Supabase Storage
 export const auditHmacSecret = defineSecret('AUDIT_HMAC_SECRET');
+export const supabaseServiceRoleKey = defineSecret('SUPABASE_SERVICE_ROLE_KEY');
 export const MIN_AUDIT_HMAC_SECRET_LENGTH = 32;
 
 const DISALLOWED_PLACEHOLDER_SECRETS = new Set([

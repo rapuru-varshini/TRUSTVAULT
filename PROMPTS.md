@@ -82,3 +82,19 @@
 - **What Was Wrong, Incomplete, or Potentially Dangerous:** Live production deployment to Render, Vercel, and Cloudflare R2 cannot be completed autonomously without the user's account credentials and secrets (`FIREBASE_SERVICE_ACCOUNT`, `R2_*`, `AUDIT_HMAC_SECRET`, GitHub remote).
 - **What Was Changed Manually / Through Investigation:** Kept all secrets out of Git, documented exact manual steps for Render, Vercel, R2, and Firebase, and labeled live public deployment as `UNVERIFIED` until credentials are configured and deployed.
 - **Relevant Git Commit:** `064d3d4` (`chore: add Render/Vercel deployment configs and update THREATS/README docs`)
+
+---
+
+### Entry 8 — Migration from Cloudflare R2 to Private Supabase Storage & Build Fixes
+- **Date:** 2026-12-11
+- **Prompt / Task Given to AI:** Remove Cloudflare R2 and `@aws-sdk/client-s3`, implement private Supabase Storage (`trustvault-documents`) using `@supabase/supabase-js` v2.120.0 while preserving Firebase Auth, Firestore, and all security/audit invariants, fix Vite config and build/lint/test issues, and update tests and documentation.
+- **What AI Generated / Recommended:**
+  - Implemented `functions/src/services/supabaseStorageService.ts` (`SupabaseStorageService`, `getSupabaseConfigFromEnv`) preserving `PrivateStorageService` (`putObject`, `headObject`, `getObjectStream`, `deleteObject`), converting Web `ReadableStream` from `download(path).asStream()` via `Readable.fromWeb(...)`, and handling structured Supabase storage errors (`status`, `statusCode`, `code`) without creating public or signed URLs.
+  - Added `supabaseServiceRoleKey` (`defineSecret('SUPABASE_SERVICE_ROLE_KEY')`) in `functions/src/config/firebase.ts` and bound it in `functions/src/index.ts` strictly to the four storage functions (`uploadDocumentBytes`, `confirmDocumentUpload`, `getAuthorizedDocumentAccess`, `deleteDocumentSecure`).
+  - Created non-destructive bucket configuration migration `supabase/migrations/20261211000000_create_trustvault_private_bucket.sql` (`trustvault-documents`, `public = false`, 25 MB limit, matching MIME allowlist, no permissive client RLS policies) and aligned `MAX_UPLOAD_SIZE_BYTES` to 25 MB across backend, Express parsers, `.env.example`, `render.yaml`, and `UploadDocumentModal.tsx`.
+  - Replaced `r2StorageService.ts` / `r2.security.test.ts` with `supabaseStorageService.ts` / `supabase.security.test.ts`, updated `express.security.test.ts`, `emulator.express.test.ts`, `trustvault.emulator.test.ts`, frontend UI labels, `README.md`, and `THREATS.md`, fixed `__dirname` -> `import.meta.dirname` in `vite.config.ts`, and uninstalled `@aws-sdk/client-s3`.
+- **What Was Wrong, Incomplete, or Potentially Dangerous:**
+  - Live Supabase Storage integration, Render/Vercel production deployment, and Firebase Emulator suite execution cannot run in this session without live Supabase credentials/deployment and a globally installed `firebase` CLI (`npm --prefix functions run test:emulator:express` reported `'firebase' is not recognized`).
+  - `functions/package.json` still reports 8 moderate `npm audit` findings in transitive `uuid < 11.1.1` under `firebase-admin@13` (not exploited by TrustVault; skipped `npm audit fix --force` to avoid breaking `firebase-admin` major upgrade).
+- **What Was Changed Manually / Through Investigation:** Verified `npm.cmd run lint`, `npm.cmd run build` (zero Vite config warnings), `npx.cmd eslint firestore.rules`, `npm.cmd --prefix functions run build`, and `npm.cmd --prefix functions test` (21/21 passing using mocked Supabase `StorageFileApi` and in-memory harnesses), leaving live Supabase bucket provisioning and deployment marked for manual operator completion.
+- **Relevant Git Commit:** Pending commit on `main` following verification.

@@ -10,7 +10,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb, getAuditHmacSecret } from '../src/config/firebase';
-import { getPrivateStorageService } from '../src/services/r2StorageService';
+import { getPrivateStorageService } from '../src/services/supabaseStorageService';
 import {
   VerifiableAuditEntry,
   VerifiableCheckpoint,
@@ -423,12 +423,12 @@ test('5. Concurrent share and revoke requests preserve transaction integrity', a
 
   const shareId = `${documentId}__${recipientViewUser.uid}`;
   // Concurrent revokes: both return 200, only one audit event emitted, shareCount === 0
-  const [r1, r2] = await Promise.all([
+  const [revokeRes1, revokeRes2] = await Promise.all([
     callEndpoint('revokeDocumentAccess', { token: ownerUser.idToken, body: { shareId } }),
     callEndpoint('revokeDocumentAccess', { token: ownerUser.idToken, body: { shareId } }),
   ]);
-  assert.equal(r1.status, 200);
-  assert.equal(r2.status, 200);
+  assert.equal(revokeRes1.status, 200);
+  assert.equal(revokeRes2.status, 200);
 
   const docSnap = await adminDb.collection('documents').doc(documentId).get();
   assert.equal(docSnap.data()?.shareCount, 0);
@@ -477,7 +477,7 @@ test('6. Secure deletion blocks non-owners, removes Storage object, revokes shar
     .get();
   assert.equal(deleteAudits.size, 1);
 
-  // Private R2 object removed
+  // Private storage object removed
   const docSnap = await adminDb.collection('documents').doc(documentId).get();
   const storagePath = docSnap.data()?.storagePath as string;
   const meta = await getPrivateStorageService().headObject(storagePath);
@@ -1012,7 +1012,7 @@ test('12. Direct Firestore cross-user reads/writes, disallowed CORS origins, and
   assert.equal(okView.status, 200);
   assert.equal(await okView.text(), 'Access Audit Check');
 
-  // Missing R2 object returns 404 and logs ACCESS_FAILED with zero additional VIEW SUCCESS
+  // Missing storage object returns 404 and logs ACCESS_FAILED with zero additional VIEW SUCCESS
   const docData = (await adminDb.collection('documents').doc(documentId).get()).data() as {
     storagePath: string;
   };

@@ -10,7 +10,7 @@ import {
 } from '../config/firebase';
 import { authenticateRequest } from '../middleware/auth';
 import { commitAuditTxWrite, readAuditTxContext } from '../services/auditService';
-import { getPrivateStorageService } from '../services/r2StorageService';
+import { getPrivateStorageService } from '../services/supabaseStorageService';
 import { ApiError, classifyFirebaseAdminError } from '../utils/errors';
 import {
   sanitizeStorageFileName,
@@ -216,8 +216,8 @@ export async function handleUploadDocumentBytes(req: Request, res: Response): Pr
     return session;
   });
 
-  // Write directly into private Cloudflare R2 without public ACLs or presigned URLs.
-  // Cross-service note: R2 and Firestore do not share 2PC; UPLOADING -> UPLOAD_FAILED/BYTES_UPLOADED
+  // Write directly into private Supabase Storage without public URLs or signed URLs.
+  // Cross-service note: Supabase Storage and Firestore do not share 2PC; UPLOADING -> UPLOAD_FAILED/BYTES_UPLOADED
   // preserves session state integrity across partial failures.
   const storageService = getPrivateStorageService();
   try {
@@ -232,7 +232,7 @@ export async function handleUploadDocumentBytes(req: Request, res: Response): Pr
     });
   } catch (err) {
     const primaryCode = err instanceof ApiError ? err.code : 'STORAGE_UPLOAD_ERROR';
-    console.error('Private R2 upload failed; marking upload session UPLOAD_FAILED.', {
+    console.error('Private Supabase storage upload failed; marking upload session UPLOAD_FAILED.', {
       sessionId,
       documentId: claimed.documentId,
       code: primaryCode,
@@ -329,7 +329,7 @@ export async function handleConfirmDocumentUpload(req: Request, res: Response): 
     );
   }
 
-  // Verify private R2 object exists and inspect actual stored metadata
+  // Verify private Supabase Storage object exists and inspect actual stored metadata
   const metadata = await getPrivateStorageService().headObject(preSession.storagePath);
   if (!metadata) {
     throw new ApiError(

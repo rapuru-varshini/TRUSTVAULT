@@ -3,7 +3,7 @@ import type { Request } from 'firebase-functions/v2/https';
 import { adminDb } from '../config/firebase';
 import { authenticateRequest } from '../middleware/auth';
 import { commitAuditTxWrite, readAuditTxContext, recordAuditEvent } from '../services/auditService';
-import { getPrivateStorageService } from '../services/r2StorageService';
+import { getPrivateStorageService } from '../services/supabaseStorageService';
 import { ApiError, HttpStatusCode } from '../utils/errors';
 import { PermissionLevel, validateId, validatePermission } from '../utils/validation';
 
@@ -291,7 +291,7 @@ export async function handleGetAuthorizedDocumentAccess(
     );
   }
 
-  // Phase 2: Verify private R2 object exists before committing authorization start
+  // Phase 2: Verify private storage object exists before committing authorization start
   const storageService = getPrivateStorageService();
   const existingMeta = await storageService.headObject(preCheck.docData.storagePath);
   if (!existingMeta) {
@@ -304,7 +304,7 @@ export async function handleGetAuthorizedDocumentAccess(
       documentName: preCheck.docData.fileName,
       permission: mode,
       result: 'ERROR',
-      details: `Failed ${mode} access: private R2 object missing.`,
+      details: `Failed ${mode} access: private storage object missing.`,
     });
     throw new ApiError(404, 'STORAGE_OBJECT_MISSING', 'Document binary object not found.');
   }
@@ -371,7 +371,7 @@ export async function handleGetAuthorizedDocumentAccess(
   const safeFilename = sanitizeContentDispositionFilename(finalCheck.docData.fileName);
   const disposition = mode === 'DOWNLOAD' ? 'attachment' : 'inline';
 
-  // Phase 4: Open private R2 stream and log VIEW/DOWNLOAD SUCCESS strictly after delivery completes
+  // Phase 4: Open private storage stream and log VIEW/DOWNLOAD SUCCESS strictly after delivery completes
   let readStream: DeliverableReadableStream;
   try {
     readStream = await storageService.getObjectStream(finalCheck.docData.storagePath);
