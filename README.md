@@ -66,7 +66,7 @@ Copy `.env.example` to `.env` for local backend execution (never commit `.env`, 
 | `APP_URL` / `ALLOWED_ORIGINS` | Server-only | Allowed browser origin(s) for CORS (e.g., your Vercel URL) |
 | `MAX_UPLOAD_SIZE_BYTES` | Server-only | Max upload size in bytes (default `26214400` / 25 MB) |
 | `UPLOAD_SESSION_TTL_MS` | Server-only | Single-use upload session TTL in ms (default `300000` / 5 min) |
-| `VITE_FUNCTIONS_BASE_URL` | Frontend (public) | Backend API base URL (`/api` locally, or `https://<render-service>.onrender.com/api`) |
+| `VITE_FUNCTIONS_BASE_URL` | Frontend (public) | Backend API base URL (`/api`, proxied through Vercel in production) |
 | `VITE_USE_EMULATOR` | Frontend (public) | Set `true` only when connecting to local Firebase Emulators |
 
 ## Local Development
@@ -119,11 +119,11 @@ npx.cmd firebase-tools emulators:exec --project demo-trustvault --only auth,fire
 ### 3. Deploy Backend on Render (`render.yaml`)
 - Connect the private GitHub repository to Render (Blueprint / Web Service using `render.yaml`).
 - Set secret environment variables in Render Dashboard: `AUDIT_HMAC_SECRET`, `FIREBASE_SERVICE_ACCOUNT`, `SUPABASE_URL`, `SUPABASE_STORAGE_BUCKET=trustvault-documents`, `SUPABASE_SERVICE_ROLE_KEY`, and `APP_URL` (your Vercel URL).
-- Verify health endpoint: `GET https://<your-render-service>.onrender.com/api/health`.
+- Verify health endpoint: `GET https://trustvault-api-qkog.onrender.com/health`.
 
 ### 4. Deploy Frontend on Vercel (`vercel.json`)
 - Import the private GitHub repository in Vercel (`npm install --legacy-peer-deps`, `npm run build`, output `dist`).
-- Set `VITE_FUNCTIONS_BASE_URL=https://<your-render-service>.onrender.com/api` and `VITE_USE_EMULATOR=false`.
+- Set `VITE_FUNCTIONS_BASE_URL=/api` and `VITE_USE_EMULATOR=false`.
 - Update `APP_URL` on Render if your final Vercel domain differs, and add your Vercel domain to **Firebase Authentication -> Settings -> Authorized domains**.
 
 ## Security Design & Limitations
